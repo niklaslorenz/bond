@@ -18,6 +18,8 @@ dependencies = [
     "urllib3>=2.6.3",
     "textual>=8.2.0",
     "mcp>=2.1.1",
+    "pypdf>=5.1.0",
+    "trafilatura>=2.4.0",
 ]
 
 [project.optional-dependencies]

@@ -54,8 +54,8 @@ from bond.tools.task_list import (
 )
 from bond.tools.test_tool import test_confirmation
 from bond.tools.toolbox import PythonToolset, Toolbox, Toolset
-from bond.tools.web_access import access_web
-from bond.tools.web_search import search_the_web
+from bond.tools.web.read_site import fetch_page
+from bond.tools.web.search import web_search
 from bond.tools.working_set import (
     add_working_set_directory,
     add_working_set_file,
@@ -68,7 +68,7 @@ from bond.vector_store.base import VectorStore
 logger = logging.getLogger(__name__)
 
 _default_toolsets: list[Toolset] = [
-    PythonToolset("web", [search_the_web, access_web]),
+    PythonToolset("web", [web_search, fetch_page]),
     PythonToolset(
         "file",
         [
@@ -553,9 +553,7 @@ class BondRuntime:
             if (local_skill_path / "SKILL.md").is_file():
                 cached = self._local_skill_cache.get(local_skill_path)
                 if cached is None:
-                    result = Skill.load_from(
-                        local_skill_path, fallback_name=skill_name
-                    )
+                    result = Skill.load_from(local_skill_path, fallback_name=skill_name)
                     if isinstance(result, Failure):
                         return result
                     cached = result.unwrap()
