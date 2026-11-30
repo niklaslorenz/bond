@@ -69,12 +69,50 @@ def make_persona(root: Path, read_only: bool = False) -> Persona:
 
 
 class TestClassify:
-    def test_inside_cwd_preauthorized(self, tmp_path: Path):
+    def test_inside_cwd_read_preauthorized(self, tmp_path: Path):
         ctx = make_context(tmp_path)
         assert isinstance(classify(ctx, tmp_path / "f.txt", AccessMode.READ), PreAuthorized)
+
+    def test_inside_cwd_write_preauthorized_in_git_repo(self, tmp_path: Path):
+        (tmp_path / ".git").mkdir()
+        ctx = make_context(tmp_path)
         assert isinstance(
             classify(ctx, tmp_path / "f.txt", AccessMode.WRITE), PreAuthorized
         )
+
+    def test_inside_cwd_write_preauthorized_with_git_file(self, tmp_path: Path):
+        # git worktrees/submodules have `.git` as a file, not a directory
+        (tmp_path / ".git").write_text("gitdir: /elsewhere\n", encoding="utf-8")
+        ctx = make_context(tmp_path)
+        assert isinstance(
+            classify(ctx, tmp_path / "f.txt", AccessMode.WRITE), PreAuthorized
+        )
+
+    def test_inside_cwd_write_needs_confirmation_when_not_git(self, tmp_path: Path):
+        ctx = make_context(tmp_path, is_interactive=True)
+        grant = classify(ctx, tmp_path / "f.txt", AccessMode.WRITE)
+        assert isinstance(grant, NeedsConfirmation)
+        assert "not a git repository" in grant.reason
+
+    def test_inside_cwd_write_denied_non_interactive_when_not_git(self, tmp_path: Path):
+        ctx = make_context(tmp_path, is_interactive=False)
+        grant = classify(ctx, tmp_path / "f.txt", AccessMode.WRITE)
+        assert isinstance(grant, Denied)
+        assert "not a git repository" in grant.reason
+
+    def test_cwd_write_prompt_says_not_git(self, tmp_path: Path):
+        prompts: list[str] = []
+        ctx = make_context(tmp_path, is_interactive=True, prompts=prompts)
+        res = request_fs_access(ctx, "f.txt", AccessMode.WRITE)
+        assert isinstance(res, Success)
+        assert len(prompts) == 1
+        assert "not a git repository" in prompts[0]
+
+    def test_cwd_write_declined_fails(self, tmp_path: Path):
+        ctx = make_context(tmp_path, is_interactive=True, confirm=False)
+        res = request_fs_access(ctx, "f.txt", AccessMode.WRITE)
+        assert isinstance(res, Failure)
+        assert "declined" in res.failure()
 
     def test_outside_cwd_needs_confirmation_when_interactive(self, tmp_path: Path):
         outside = tmp_path / "outside"
@@ -278,6 +316,7 @@ class TestRequestFsAccess:
 class TestAuthorizedPath:
     def test_write_grant_allows_read_on_same_path(self, tmp_path: Path):
         """apply_patch reads and writes a file under a single WRITE grant."""
+        (tmp_path / ".git").mkdir()
         f = tmp_path / "f.txt"
         f.write_text("hello\n", encoding="utf-8")
         ctx = make_context(tmp_path)
@@ -349,6 +388,7 @@ class TestAuthorizedPath:
         assert "escapes" in res.failure()
 
     def test_unlink(self, tmp_path: Path):
+        (tmp_path / ".git").mkdir()
         f = tmp_path / "f.txt"
         f.write_text("x")
         ctx = make_context(tmp_path)
@@ -357,6 +397,7 @@ class TestAuthorizedPath:
         assert not f.exists()
 
     def test_write_text_creates_parent_dirs(self, tmp_path: Path):
+        (tmp_path / ".git").mkdir()
         ctx = make_context(tmp_path)
         authorized = request_fs_access(ctx, "a/b/c.txt", AccessMode.WRITE).unwrap()
         assert isinstance(authorized.write_text("hi"), Success)

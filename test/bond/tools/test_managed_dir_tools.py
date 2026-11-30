@@ -244,3 +244,259 @@ class TestWritePermissions:
         assert "Block 0: failed" in result
         assert "read-only" in result
         assert target.read_text(encoding="utf-8") == "keep\n"
+
+
+def make_recording_context(
+    persona: Persona | None, cwd: Path | None, accept: bool, prompts: list[str]
+) -> ToolCallContext:
+    """Context whose confirmation_prompt records every prompt and returns `accept`."""
+    return ToolCallContext(
+        persona=persona,
+        stdout=None,
+        stdin=None,
+        is_interactive=True,
+        cwd=cwd,
+        logger=None,
+        confirmation_prompt=lambda prompt: (prompts.append(prompt), accept)[1],
+        conversation=None,
+    )
+
+
+class TestSingleAccessGate:
+    """The write tools authorize solely via request_fs_access: writable managed
+    directories and a git cwd are pre-authorized (never prompt), read-only
+    managed directories are hard-denied, outside-cwd paths and writes in a
+    non-git cwd prompt through request_fs_access with a purpose."""
+
+    def test_apply_patch_via_uri_no_prompt_non_git_cwd(
+        self, tmp_path: Path, persona: Persona
+    ):
+        sandbox, _ = make_dirs(tmp_path)
+        target = sandbox / "keep.md"
+        target.write_text("keep\n", encoding="utf-8")
+        prompts: list[str] = []
+        # cwd is a plain non-git dir and the confirmation would be DECLINED
+        ctx = make_recording_context(persona, tmp_path, accept=False, prompts=prompts)
+        patch = (
+            "bond://sandbox/keep.md\n"
+            "<<<<<<< SEARCH\n"
+            "keep\n"
+            "=======\n"
+            "changed\n"
+            ">>>>>>> REPLACE"
+        )
+        result = apply_patch(ctx, patch)
+        assert "success" in result
+        assert prompts == []
+        assert target.read_text(encoding="utf-8") == "changed\n"
+
+    def test_apply_patch_via_absolute_path_no_prompt_cwd_none(
+        self, tmp_path: Path, persona: Persona
+    ):
+        sandbox, _ = make_dirs(tmp_path)
+        target = sandbox / "keep.md"
+        target.write_text("keep\n", encoding="utf-8")
+        prompts: list[str] = []
+        ctx = make_recording_context(persona, None, accept=False, prompts=prompts)
+        patch = (
+            f"{sandbox / 'keep.md'}\n"
+            "<<<<<<< SEARCH\n"
+            "keep\n"
+            "=======\n"
+            "changed\n"
+            ">>>>>>> REPLACE"
+        )
+        result = apply_patch(ctx, patch)
+        assert "success" in result
+        assert prompts == []
+        assert target.read_text(encoding="utf-8") == "changed\n"
+
+    def test_apply_patch_mixed_managed_and_cwd_no_prompt(
+        self, tmp_path: Path, persona: Persona
+    ):
+        # both a managed dir and a git cwd are pre-authorized -> no prompt at all
+        (tmp_path / ".git").mkdir()
+        sandbox, _ = make_dirs(tmp_path)
+        (sandbox / "m.md").write_text("keep\n", encoding="utf-8")
+        (tmp_path / "plain.md").write_text("keep\n", encoding="utf-8")
+        prompts: list[str] = []
+        ctx = make_recording_context(persona, tmp_path, accept=False, prompts=prompts)
+        patch = (
+            "bond://sandbox/m.md\n"
+            "<<<<<<< SEARCH\n"
+            "keep\n"
+            "=======\n"
+            "changed\n"
+            ">>>>>>> REPLACE\n"
+            "plain.md\n"
+            "<<<<<<< SEARCH\n"
+            "keep\n"
+            "=======\n"
+            "changed\n"
+            ">>>>>>> REPLACE"
+        )
+        result = apply_patch(ctx, patch)
+        assert "Block 0: success" in result
+        assert "Block 1: success" in result
+        assert prompts == []
+        assert (sandbox / "m.md").read_text(encoding="utf-8") == "changed\n"
+        assert (tmp_path / "plain.md").read_text(encoding="utf-8") == "changed\n"
+
+    def test_apply_patch_outside_cwd_prompts_via_fs_access(
+        self, tmp_path: Path, persona: Persona
+    ):
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "x.md").write_text("keep\n", encoding="utf-8")
+        work = tmp_path / "work"
+        work.mkdir()
+        prompts: list[str] = []
+        ctx = make_recording_context(persona, work, accept=True, prompts=prompts)
+        patch = (
+            f"{outside / 'x.md'}\n"
+            "<<<<<<< SEARCH\n"
+            "keep\n"
+            "=======\n"
+            "changed\n"
+            ">>>>>>> REPLACE"
+        )
+        result = apply_patch(ctx, patch)
+        assert "success" in result
+        assert len(prompts) == 1
+        assert "outside of the current working directory" in prompts[0]
+        assert "patch" in prompts[0]  # purpose is relayed
+        assert (outside / "x.md").read_text(encoding="utf-8") == "changed\n"
+
+    def test_apply_patch_outside_cwd_declined_fails_block(
+        self, tmp_path: Path, persona: Persona
+    ):
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "x.md").write_text("keep\n", encoding="utf-8")
+        work = tmp_path / "work"
+        work.mkdir()
+        prompts: list[str] = []
+        ctx = make_recording_context(persona, work, accept=False, prompts=prompts)
+        patch = (
+            f"{outside / 'x.md'}\n"
+            "<<<<<<< SEARCH\n"
+            "keep\n"
+            "=======\n"
+            "changed\n"
+            ">>>>>>> REPLACE"
+        )
+        result = apply_patch(ctx, patch)
+        assert "Block 0: failed" in result
+        assert "declined" in result
+        assert len(prompts) == 1
+        assert (outside / "x.md").read_text(encoding="utf-8") == "keep\n"
+
+    def test_apply_patch_read_only_managed_dir_denied_without_prompt(
+        self, tmp_path: Path, persona: Persona
+    ):
+        _, archive = make_dirs(tmp_path)
+        target = archive / "keep.md"
+        target.write_text("keep\n", encoding="utf-8")
+        prompts: list[str] = []
+        ctx = make_recording_context(persona, None, accept=False, prompts=prompts)
+        patch = (
+            "bond://archive/keep.md\n"
+            "<<<<<<< SEARCH\n"
+            "keep\n"
+            "=======\n"
+            "changed\n"
+            ">>>>>>> REPLACE"
+        )
+        result = apply_patch(ctx, patch)
+        # managed-dir target skips the tool prompt, fs_access denies the write
+        assert "Block 0: failed" in result
+        assert "read-only" in result
+        assert prompts == []
+        assert target.read_text(encoding="utf-8") == "keep\n"
+
+    def test_remove_file_via_uri_no_prompt_non_git_cwd(
+        self, tmp_path: Path, persona: Persona
+    ):
+        sandbox, _ = make_dirs(tmp_path)
+        target = sandbox / "old.txt"
+        target.write_text("old", encoding="utf-8")
+        prompts: list[str] = []
+        ctx = make_recording_context(persona, tmp_path, accept=False, prompts=prompts)
+        result = remove_file(ctx, "bond://sandbox/old.txt")
+        assert "Removed file" in result
+        assert prompts == []
+        assert not target.exists()
+
+    def test_remove_file_via_absolute_path_no_prompt_cwd_none(
+        self, tmp_path: Path, persona: Persona
+    ):
+        sandbox, _ = make_dirs(tmp_path)
+        target = sandbox / "old.txt"
+        target.write_text("old", encoding="utf-8")
+        prompts: list[str] = []
+        ctx = make_recording_context(persona, None, accept=False, prompts=prompts)
+        result = remove_file(ctx, str(target))
+        assert "Removed file" in result
+        assert prompts == []
+        assert not target.exists()
+
+    def test_remove_file_read_only_managed_dir_denied_without_prompt(
+        self, tmp_path: Path, persona: Persona
+    ):
+        _, archive = make_dirs(tmp_path)
+        target = archive / "old.txt"
+        target.write_text("old", encoding="utf-8")
+        prompts: list[str] = []
+        ctx = make_recording_context(persona, None, accept=False, prompts=prompts)
+        result = remove_file(ctx, "bond://archive/old.txt")
+        assert "Permission denied" in result
+        assert "read-only" in result
+        assert prompts == []
+        assert target.exists()
+
+    def test_cwd_file_no_prompt_in_git_repo(
+        self, tmp_path: Path, persona: Persona
+    ):
+        # cwd write in a git repo is pre-authorized by request_fs_access
+        (tmp_path / ".git").mkdir()
+        target = tmp_path / "x.txt"
+        target.write_text("data", encoding="utf-8")
+        prompts: list[str] = []
+        ctx = make_recording_context(persona, tmp_path, accept=False, prompts=prompts)
+        result = remove_file(ctx, "x.txt")
+        assert "Removed file" in result
+        assert prompts == []
+        assert not target.exists()
+
+    def test_cwd_file_prompts_when_cwd_not_git(
+        self, tmp_path: Path, persona: Persona
+    ):
+        # non-git cwd: write prompts via request_fs_access, reason mentions git
+        target = tmp_path / "x.txt"
+        target.write_text("data", encoding="utf-8")
+        prompts: list[str] = []
+        ctx = make_recording_context(persona, tmp_path, accept=False, prompts=prompts)
+        result = remove_file(ctx, "x.txt")
+        assert "declined" in result
+        assert len(prompts) == 1
+        assert "not a git repository" in prompts[0]
+        assert "remove the file" in prompts[0]  # purpose is relayed
+        assert target.exists()
+
+    def test_remove_file_outside_cwd_prompts_via_fs_access(
+        self, tmp_path: Path, persona: Persona
+    ):
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        target = outside / "x.txt"
+        target.write_text("data", encoding="utf-8")
+        work = tmp_path / "work"
+        work.mkdir()
+        prompts: list[str] = []
+        ctx = make_recording_context(persona, work, accept=False, prompts=prompts)
+        result = remove_file(ctx, str(target))
+        assert "declined" in result
+        assert len(prompts) == 1
+        assert "outside of the current working directory" in prompts[0]
+        assert "remove the file" in prompts[0]  # purpose is relayed
+        assert target.exists()

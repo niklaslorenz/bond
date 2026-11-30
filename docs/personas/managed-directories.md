@@ -41,7 +41,8 @@ All file tools accept these URIs: `read_file`, `list_directory`, `create_file`,
 - **Pre-authorized**: paths inside a managed directory never trigger an access
   confirmation, even when the current working directory is disabled (`cwd=None`).
 - **Read-only**: `create_file`, `apply_patch` and `remove_file` fail with a
-  permission error inside a `read_only` directory. Reading always works.
+  permission error inside a `read_only` directory. Reading always works, and
+  writes to non-`read_only` managed directories are always pre-authorized.
 - **`.bond` / `.git` stay read-only**: write protection applies everywhere,
   including inside managed directories.
 - **Lexical containment**: symlinks inside a managed directory are fine, but

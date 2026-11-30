@@ -8,15 +8,17 @@ the grant and return ``Result`` with a reason on failure.
 
 Policy (re-evaluated on every request — no caching yet):
 
-- Paths inside a persona-managed directory (``bond://<name>/...``) are
-  pre-authorized for reads, even when ``cwd`` is disabled. Writes are
-  additionally denied when the managed directory is ``read_only``.
-- Paths inside the current working directory are pre-authorized.
-- Absolute paths outside the cwd require an interactive confirmation; in
-  non-interactive mode they are denied.
-- ``.bond`` and ``.git`` directories are read-only for tools everywhere
-  (including inside managed directories) — writes are hard-denied without
-  prompting.
+- Writes into ``.bond`` / ``.git`` are hard-denied everywhere, including
+  inside managed directories — no prompting.
+- Paths inside a persona-managed directory (``bond://<name>/...``):
+  reads are pre-authorized, even when ``cwd`` is disabled; writes are
+  pre-authorized unless the managed directory is ``read_only``.
+- Paths inside the current working directory: reads are pre-authorized;
+  writes are pre-authorized only when the cwd is a git repository (contains
+  a ``.git`` entry), because changes there are recoverable via git.
+  Writes in a non-git cwd require an interactive confirmation.
+- All other paths (outside the cwd, or writes in a non-git cwd) require an
+  interactive confirmation; in non-interactive mode they are denied.
 - ``cwd=None`` disables plain filesystem access (``bond://`` URIs still
   resolve, since they are absolute after persona resolution).
 
@@ -76,7 +78,14 @@ class Denied:
 
 @dataclass
 class NeedsConfirmation:
-    """Access is outside the cwd and can only be granted interactively."""
+    """Access can only be granted interactively; ``reason`` explains why.
+
+    The reason is embedded into the confirmation prompt (e.g. "lies outside
+    of the current working directory" or "is a write inside ... not a git
+    repository").
+    """
+
+    reason: str = "lies outside of the current working directory"
 
 
 Grant = PreAuthorized | Denied | NeedsConfirmation
@@ -84,26 +93,19 @@ Grant = PreAuthorized | Denied | NeedsConfirmation
 
 
 def classify(context: "ToolCallContext", path: Path, mode: AccessMode) -> Grant:
-    """Classify access to ``path`` under ``mode`` without prompting."""
+    """Classify access to ``path`` under ``mode`` without prompting.
+
+    - Writes into ``.bond`` / ``.git`` are hard-denied everywhere.
+    - Managed directories: reads pre-authorized (even with ``cwd=None``);
+      writes pre-authorized unless ``read_only``.
+    - Inside the cwd: reads pre-authorized; writes pre-authorized only in a
+      git repository (``.git`` exists in the cwd), otherwise they need
+      confirmation.
+    - Everything else: confirmation when interactive, denied otherwise.
+    """
     persona = context.persona
-    if persona is not None and persona.managed_directory_for(path) is not None:
-        base: Grant = PreAuthorized()
-    else:
-        work_dir = context.cwd
-        if work_dir is None:
-            return Denied(
-                "Permission denied, tool access to the filesystem is currently"
-                " disabled."
-            )
-        if path.is_relative_to(work_dir):
-            base = PreAuthorized()
-        elif not context.is_interactive:
-            return Denied(
-                "Permission denied, this tool is not run in interactive mode."
-                f" Cannot access files outside of '{work_dir}'"
-            )
-        else:
-            base = NeedsConfirmation()
+
+    # Hard denials first — they apply everywhere, including managed dirs.
     if mode is AccessMode.WRITE:
         if path_is_in_bond(path):
             return Denied(
@@ -113,22 +115,60 @@ def classify(context: "ToolCallContext", path: Path, mode: AccessMode) -> Grant:
             return Denied(
                 "Permission denied: `.git` directories are read-only for tools."
             )
-        if persona is not None:
-            managed_dir = persona.managed_directory_for(path)
-            if managed_dir is not None and managed_dir.read_only:
+
+    # Managed directories take precedence over the cwd and also work when
+    # the cwd is disabled.
+    if persona is not None:
+        managed_dir = persona.managed_directory_for(path)
+        if managed_dir is not None:
+            if mode is AccessMode.WRITE and managed_dir.read_only:
                 return Denied(
                     f"Permission denied: managed directory '{managed_dir.name}'"
                     " is read-only."
                 )
-    return base
+            return PreAuthorized()
+
+    work_dir = context.cwd
+    if work_dir is None:
+        return Denied(
+            "Permission denied, tool access to the filesystem is currently"
+            " disabled."
+        )
+    if path.is_relative_to(work_dir):
+        if mode is AccessMode.READ:
+            return PreAuthorized()
+        # Write inside the cwd: pre-authorized only in a git repository, where
+        # changes are recoverable via git. `.git` may be a file (worktrees).
+        if (work_dir / ".git").exists():
+            return PreAuthorized()
+        if not context.is_interactive:
+            return Denied(
+                "Permission denied, this tool is not run in interactive mode."
+                f" Cannot write to '{path}' inside '{work_dir}':"
+                " the working directory is not a git repository."
+            )
+        return NeedsConfirmation(
+            reason=(
+                "is a write inside the current working directory"
+                f" '{work_dir}', which is not a git repository"
+            )
+        )
+    if not context.is_interactive:
+        return Denied(
+            "Permission denied, this tool is not run in interactive mode."
+            f" Cannot access files outside of '{work_dir}'"
+        )
+    return NeedsConfirmation()
 
 
-def build_confirmation_prompt(path: Path, recursive: bool, purpose: str | None) -> str:
-    """Build the prompt shown when access outside the cwd needs confirmation."""
-    prompt = (
-        f"Bond wants to access the contents of {path}, which lies outside of"
-        " the current working directory."
-    )
+def build_confirmation_prompt(
+    path: Path,
+    recursive: bool,
+    purpose: str | None,
+    reason: str = "lies outside of the current working directory",
+) -> str:
+    """Build the prompt shown when access needs confirmation."""
+    prompt = f"Bond wants to access the contents of {path}, which {reason}."
     if recursive and path.is_dir():
         prompt += (
             " The request is recursive: it covers all files and directories"
@@ -312,7 +352,7 @@ def request_fs_access(
             AuthorizedPath(path=path, mode=mode, recursive=recursive, is_root=True)
         )
     # NeedsConfirmation — classify only returns this for interactive sessions
-    prompt = build_confirmation_prompt(path, recursive, purpose)
+    prompt = build_confirmation_prompt(path, recursive, purpose, grant.reason)
     if not context.ask_confirmation(prompt):
         return Failure("Permission denied, the user has declined your request.")
     return Success(

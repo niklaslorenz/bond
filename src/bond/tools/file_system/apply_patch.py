@@ -47,9 +47,8 @@ def _format_change_snippet(new_text: str, start_line: int, n_changed: int) -> li
     name="apply_patch",
     description="""
     Apply Aider-style SEARCH/REPLACE patches.
-    The user has to manually accept the changes unless specific conditions are met.
+    This might prompt a confirmation request to the user.
     Patch blocks must begin with a filename line.
-    All file paths have to be located inside the current working directory.
     Relative paths will be interpreted as relative to the cwd.
     `.bond` and `.git` directories are read-only: patching files inside them is not allowed.
     Keep the search blocks unique, but skip long prefixes that should remain unchanged.
@@ -84,20 +83,6 @@ def _format_change_snippet(new_text: str, start_line: int, n_changed: int) -> li
     required=["patch"],
 )
 def apply_patch(context: tool.ToolCallContext, patch: str) -> str:
-    skip_confirmation = (
-        context.cwd is not None
-        and (context.cwd / ".git").exists()
-        and (context.cwd / ".git").is_dir()
-    )
-
-    if not skip_confirmation and not context.ask_confirmation(
-        f"Bond wants to apply the following changes:\n\n{patch}\nMake changes?"
-    ):
-        return "Patching cancelled by user."
-
-    results: list[str] = []
-    modified_files: set[str] = set()
-
     patch_blocks = list(_BLOCK_RE.finditer(patch))
     if len(patch_blocks) == 0:
         return """Error: patch format. Could not find any valid patch blocks. Please stick to this format:
@@ -108,6 +93,13 @@ def apply_patch(context: tool.ToolCallContext, patch: str) -> str:
         new code
         >>>>>>> REPLACE
         """
+
+    # Access control is solely via request_fs_access per block: cwd and
+    # writable managed directories are pre-authorized, read-only managed
+    # directories and `.git`/`.bond` are hard-denied, everything else
+    # prompts in interactive mode.
+    results: list[str] = []
+    modified_files: set[str] = set()
 
     for idx, m in enumerate(patch_blocks):
 
@@ -167,7 +159,9 @@ def apply_patch(context: tool.ToolCallContext, patch: str) -> str:
                 f"(changed lines {start_line + 1}-{start_line + n_changed})"
             )
         else:
-            header = f"Block {idx}: success — {file} (deletion at line {start_line + 1})"
+            header = (
+                f"Block {idx}: success — {file} (deletion at line {start_line + 1})"
+            )
         results.append(header)
         results.extend(_format_change_snippet(new_text, start_line, n_changed))
         modified_files.add(file)

@@ -10,8 +10,7 @@ from bond.tools import tool
     name="create_file",
     description="""
     Create a new file at the specified path with the given content.
-    You are only expected to access files inside the current working directory.
-    When creating files outside of the current working directory, the user has to manually grant access.
+    This might prompt a confirmation request to the user.
     Directories that do not exist yet will be created automatically.
     `.bond` and `.git` directories are read-only: creating files inside them is not allowed.
     """,

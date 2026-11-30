@@ -11,6 +11,8 @@ from bond.tools.tool import ToolCallContext
 
 
 def make_context(tmp_path: Path, is_interactive: bool = False) -> ToolCallContext:
+    # writes inside the cwd are pre-authorized only in a git repo
+    (tmp_path / ".git").mkdir(exist_ok=True)
     return ToolCallContext(
         persona=None,
         stdout=None,
