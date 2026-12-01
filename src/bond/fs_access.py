@@ -8,6 +8,11 @@ the grant and return ``Result`` with a reason on failure.
 
 Policy (re-evaluated on every request — no caching yet):
 
+- Directories named in ``HARD_DENIED_DIR_NAMES`` (``.ssh``, ``.gnupg``,
+  ``.aws``, …) are hard-denied everywhere — reads *and* writes, no prompting —
+  even inside the cwd or a managed directory, because they typically contain
+  secrets (e.g. ``~/.ssh`` when the cwd is the home directory). Matched by
+  path component, so any ``.ssh`` directory anywhere is blocked.
 - Writes into ``.bond`` / ``.git`` are hard-denied everywhere, including
   inside managed directories — no prompting.
 - Paths inside a persona-managed directory (``bond://<name>/...``):
@@ -21,6 +26,9 @@ Policy (re-evaluated on every request — no caching yet):
   interactive confirmation; in non-interactive mode they are denied.
 - ``cwd=None`` disables plain filesystem access (``bond://`` URIs still
   resolve, since they are absolute after persona resolution).
+- Recursive grants still cannot reach hard-denied directories:
+  ``AuthorizedPath._gate`` denies derived children under them, and the
+  traversal tools (``grep``, ``tree``, ``list_directory``) skip/mark them.
 
 A grant covers exactly the requested path; with ``recursive=True`` it covers
 the whole subtree. Children derived via ``iterdir()`` / ``child()`` inherit
@@ -64,6 +72,39 @@ def path_is_in_bond(path: Path) -> bool:
     return False
 
 
+HARD_DENIED_DIR_NAMES: frozenset[str] = frozenset(
+    {
+        ".ssh",      # SSH keys and config
+        ".gnupg",    # GPG keys
+        ".aws",      # cloud credentials
+        ".azure",    # cloud credentials
+        ".kube",     # cluster credentials
+        ".docker",   # registry credentials
+    }
+)
+"""Directory names that tools may never access (read or write), anywhere.
+
+Checked by path component, so ``~/.ssh`` is blocked when the cwd is the home
+directory, and so is any project-local ``.ssh``. ``.bond``/``.git`` are handled
+separately (read-only for writes only) via :func:`path_is_in_bond` /
+:func:`path_is_in_git`.
+"""
+
+
+def path_is_in_hard_denied_dir(path: Path) -> bool:
+    """Check if a path is inside (or is) a hard-denied directory, by component."""
+    return any(part in HARD_DENIED_DIR_NAMES for part in path.parts)
+
+
+def hard_denied_reason(path: Path) -> str:
+    """User-facing denial message for a hard-denied path."""
+    denied = next(p for p in path.parts if p in HARD_DENIED_DIR_NAMES)
+    return (
+        f"Permission denied: '{denied}' directories are never accessible to"
+        " tools (they may contain secrets)."
+    )
+
+
 @dataclass
 class PreAuthorized:
     """Access is granted without asking (managed directory or inside cwd)."""
@@ -95,6 +136,8 @@ Grant = PreAuthorized | Denied | NeedsConfirmation
 def classify(context: "ToolCallContext", path: Path, mode: AccessMode) -> Grant:
     """Classify access to ``path`` under ``mode`` without prompting.
 
+    - Paths inside hard-denied directories (``HARD_DENIED_DIR_NAMES``) are
+      hard-denied for reads and writes, everywhere.
     - Writes into ``.bond`` / ``.git`` are hard-denied everywhere.
     - Managed directories: reads pre-authorized (even with ``cwd=None``);
       writes pre-authorized unless ``read_only``.
@@ -106,6 +149,9 @@ def classify(context: "ToolCallContext", path: Path, mode: AccessMode) -> Grant:
     persona = context.persona
 
     # Hard denials first — they apply everywhere, including managed dirs.
+    # Secrets directories (.ssh etc.) are denied for reads AND writes.
+    if path_is_in_hard_denied_dir(path):
+        return Denied(hard_denied_reason(path))
     if mode is AccessMode.WRITE:
         if path_is_in_bond(path):
             return Denied(
@@ -204,6 +250,10 @@ class AuthorizedPath:
 
     def _gate(self, needed: AccessMode) -> str | None:
         """Return an error message if the grant does not cover this operation."""
+        # Hard denials apply to derived children too: a recursive grant on ~
+        # must not let iterdir()/child() reach into ~/.ssh.
+        if path_is_in_hard_denied_dir(self.path):
+            return hard_denied_reason(self.path)
         if not (self.is_root or self.recursive):
             return (
                 f"Permission denied: '{self.path}' is not covered by the access"
@@ -305,6 +355,8 @@ class AuthorizedPath:
 
     def child(self, rel: str | Path) -> Result["AuthorizedPath", str]:
         """Derive a child path; refuses lexical escapes (``..``)."""
+        if path_is_in_hard_denied_dir(self.path):
+            return Failure(hard_denied_reason(self.path))
         if not self.path.is_dir():
             return Failure(f"Error: not a directory")
         target = Path(os.path.normpath(self.path / rel))

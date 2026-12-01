@@ -45,6 +45,10 @@ All file tools accept these URIs: `read_file`, `list_directory`, `create_file`,
   writes to non-`read_only` managed directories are always pre-authorized.
 - **`.bond` / `.git` stay read-only**: write protection applies everywhere,
   including inside managed directories.
+- **Hard-denied directories apply everywhere too**: paths inside `.ssh`,
+  `.gnupg`, `.aws`, `.azure`, `.kube` or `.docker` are denied for reads and
+  writes, including inside managed directories (see
+  [write protection](../local-bond-dir.md#hard-denied-directories)).
 - **Lexical containment**: symlinks inside a managed directory are fine, but
   escapes like `bond://sandbox/../other` are rejected. Containment is checked
   lexically (no symlink resolution), so symlinked roots keep working.

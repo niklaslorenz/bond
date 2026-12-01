@@ -1,6 +1,6 @@
 from returns.result import Failure
 
-from bond.fs_access import AccessMode
+from bond.fs_access import AccessMode, path_is_in_hard_denied_dir
 from bond.tools import tool
 
 
@@ -34,8 +34,13 @@ def list_directory(context: tool.ToolCallContext, dir_path: str) -> str:
     children_res = authorized.iterdir()
     if isinstance(children_res, Failure):
         return children_res.failure()
-    results = [
-        f"{child.path}: {'dir' if child.is_dir() else 'file'}"
-        for child in children_res.unwrap()
-    ]
+    results = []
+    for child in children_res.unwrap():
+        if path_is_in_hard_denied_dir(child.path):
+            # lexical check only — no stat on the denied entry itself
+            results.append(f"{child.path}: [access denied]")
+        else:
+            results.append(
+                f"{child.path}: {'dir' if child.is_dir() else 'file'}"
+            )
     return f"Contents of {authorized.path}:\n" + "\n".join(results)

@@ -84,3 +84,14 @@ tools (`create_file`, `apply_patch`, `remove_file`) refuse to write or delete
 any path inside a `.bond` or `.git` folder (no matter which project is
 currently active), while reading (`read_file`, …) stays allowed. `.bond` is
 managed by you, `.git` by git — not by the agent.
+
+## Hard-denied directories
+
+Directories named `.ssh`, `.gnupg`, `.aws`, `.azure`, `.kube` or `.docker`
+are **never accessible to agent tools** — reads *and* writes are denied without
+prompting, everywhere: inside the current working directory (so running bond
+from your home directory does not expose `~/.ssh`), inside managed directories,
+and anywhere else. The check matches the directory name at any path depth, and
+recursive tools (`grep`, `tree`, `list_directory`) skip or mark these
+directories instead of descending into them, because they typically contain
+secrets.

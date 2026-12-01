@@ -2,7 +2,7 @@
 
 from returns.result import Failure, Success
 
-from bond.fs_access import AccessMode, AuthorizedPath
+from bond.fs_access import AccessMode, AuthorizedPath, path_is_in_hard_denied_dir
 from bond.tools import tool
 
 # Hard cap on displayed lines; anything beyond is omitted with a notice.
@@ -26,13 +26,22 @@ def _tree_lines(
         return [f"{prefix}[error: {children_res.failure()}]"]
     entries = sorted(
         children_res.unwrap(),
-        key=lambda c: (not c.is_dir(follow_symlinks=False), c.path.name.lower()),
+        # denied entries count as dirs for sorting without stat-ing them
+        key=lambda c: (
+            not (path_is_in_hard_denied_dir(c.path) or c.is_dir(follow_symlinks=False)),
+            c.path.name.lower(),
+        ),
     )
 
     lines: list[str] = []
     for i, entry in enumerate(entries):
         last = i == len(entries) - 1
         connector = "└── " if last else "├── "
+        # Hard-denied dirs are marked purely lexically — no stat, no readlink,
+        # no recursion — so their contents are never touched.
+        if path_is_in_hard_denied_dir(entry.path):
+            lines.append(f"{prefix}{connector}{entry.path.name}/ [access denied]")
+            continue
         if entry.is_symlink():
             target_res = entry.readlink()
             target = target_res.unwrap() if isinstance(target_res, Success) else "?"
