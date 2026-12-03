@@ -12,6 +12,7 @@ from bond.providers.general.util.tool_loop_runner import (
     ToolLoopRunner,
     ToolLoopRunnerOptions,
 )
+from bond.tools.toolbox import Toolbox
 from bond.util import resolve_prompts
 
 if TYPE_CHECKING:
@@ -69,6 +70,7 @@ class DefaultSummarizationCapability:
                 chat_completions,
                 system_message_builder,
                 message_list_builder,
+                toolbox=Toolbox([]),
             )
             if self._config.task_list_handler is not None
             else None
@@ -115,16 +117,10 @@ class DefaultSummarizationCapability:
         summary = summary.unwrap()
 
         if self._task_list_handler is not None:
-            self._task_list_handler.run(conversation, n_summarized_turns)
-        else:
-            conversation.task_list = None
+            self._task_list_handler.run(conversation, n_summarized_turns, None)
         if self._working_set_handler is not None:
-            self._working_set_handler.run(conversation, n_summarized_turns)
-        else:
-            conversation.working_set = None
+            self._working_set_handler.run(conversation, n_summarized_turns, None)
 
-        if conversation.task_list is not None:
-            conversation.task_list.update()
         if conversation.working_set is not None:
             conversation.working_set.update()
         conversation.archive_turns(n_summarized_turns, "", summary)

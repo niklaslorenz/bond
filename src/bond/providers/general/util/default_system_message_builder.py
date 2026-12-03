@@ -37,6 +37,7 @@ class DefaultSystemMessageBuilder(SystemMessageBuilder):
         include_task_list: bool = False,
         include_skills: bool = False,
         include_managed_directories: bool = False,
+        render_tasklist_as_unicode: bool = False,
         runtime: "BondRuntime | None" = None,
     ):
         self._include_prefix_summary = include_prefix_summary
@@ -44,6 +45,7 @@ class DefaultSystemMessageBuilder(SystemMessageBuilder):
         self._include_task_list = include_task_list
         self._include_skills = include_skills
         self._include_managed_directories = include_managed_directories
+        self._render_tasklist_as_unicode = render_tasklist_as_unicode
         self._runtime = runtime
 
     def render_system_message(
@@ -70,15 +72,16 @@ class DefaultSystemMessageBuilder(SystemMessageBuilder):
 
         if (
             self._include_task_list
-            and conversation.task_list is not None
-            and len(conversation.task_list) > 0
+            and conversation.metadata.ems is not None
+            and (task_list := conversation.metadata.ems.task_list) is not None
+            and len(task_list) > 0
         ):
             context_sections.append(
                 "<task-list>\n"
                 "<reliability>imperfect</reliability>\n"
                 "<source>self-maintained</source>\n"
                 "<content>\n"
-                f"{conversation.task_list.render()}\n"
+                f"{"\n".join((item.render_unicode() if self._render_tasklist_as_unicode else item.render_markdown() for item in task_list))}\n"
                 "</content>\n"
                 "</task-list>"
             )
@@ -229,8 +232,6 @@ class DefaultSystemMessageBuilder(SystemMessageBuilder):
             "<managed-directories>\n"
             "<reliability>trusted</reliability>\n"
             "<source>user configuration</source>\n"
-            "<content>\n"
-            + "\n".join(lines)
-            + "\n</content>\n"
+            "<content>\n" + "\n".join(lines) + "\n</content>\n"
             "</managed-directories>"
         ]

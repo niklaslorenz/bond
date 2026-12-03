@@ -18,6 +18,7 @@ from bond.capabilities.memory import MemoryCapability
 from bond.capabilities.summarization import SummarizationCapability
 from bond.capabilities.thought_condensation import ThoughtCondensationCapability
 from bond.capabilities.tts import TTSCapability
+from bond.tools.tool import ToolCallContext
 from bond.tools.toolbox import Toolbox
 
 if TYPE_CHECKING:
@@ -79,7 +80,7 @@ class Persona:
         if self.memory is not None:
             self.memory.release()
 
-    def build_toolbox(self) -> Toolbox:
+    def build_toolbox(self) -> Toolbox[ToolCallContext]:
         return self.runtime.build_toolbox(self.toolsets)
 
     def resolve_path(self, path: str | Path) -> Path:

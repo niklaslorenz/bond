@@ -277,29 +277,6 @@ class TestToolLoopRunnerInit:
             )
             assert runner._options is options
 
-    def test_creates_toolbox_with_task_list_toolset(self):
-        options = ToolLoopRunnerOptions(
-            model="test-model",
-            prompt="prompt",
-            instruction="instruction",
-            iterations=5,
-        )
-        endpoint = MockChatCompletionsEndpoint()
-        system_builder = MockSystemMessageBuilder()
-        message_builder = MockMessageListBuilder()
-
-        runner = ToolLoopRunner(
-            options, endpoint, system_builder, message_builder, runtime=None
-        )
-
-        # The toolbox should have the task_list tools
-        tool_names = [t.function.name for t in runner._toolbox.tool_descriptions]
-        assert "add_tasks" in tool_names
-        assert "complete_tasks" in tool_names
-        assert "delete_tasks" in tool_names
-        assert "clear_tasks" in tool_names
-        assert "clear_completed_tasks" in tool_names
-
     def test_creates_tool_call_loop(self):
         options = ToolLoopRunnerOptions(
             model="test-model",
@@ -316,7 +293,7 @@ class TestToolLoopRunnerInit:
         )
 
         assert runner._tool_call_loop is not None
-        assert runner._tool_call_loop._toolbox is runner._toolbox
+        assert len(runner._tool_call_loop._toolbox.toolsets) == 0
         assert runner._tool_call_loop._chat_completions is endpoint
 
 
@@ -343,7 +320,7 @@ class TestToolLoopRunnerRun:
             options, endpoint, system_builder, message_builder, runtime=None
         )
         conv = make_conversation(make_turn("Hello", "Hi"))
-        runner.run(conv, turns=None)
+        runner.run(conv, turns=None, context=None)
 
         assert len(system_builder.calls) == 1
         assert system_builder.calls[0]["conversation"] is conv
@@ -366,7 +343,7 @@ class TestToolLoopRunnerRun:
             options, endpoint, system_builder, message_builder, runtime=None
         )
         conv = make_conversation(make_turn("Hello", "Hi"))
-        runner.run(conv, turns=2)
+        runner.run(conv, turns=2, context=None)
 
         assert len(message_builder.calls) == 1
         assert message_builder.calls[0]["conversation"] is conv
@@ -389,7 +366,7 @@ class TestToolLoopRunnerRun:
             options, endpoint, system_builder, message_builder, runtime=None
         )
         conv = make_conversation()
-        runner.run(conv, turns=None)
+        runner.run(conv, turns=None, context=None)
 
         # Check that the endpoint was called with the instruction as the last message
         assert len(endpoint.calls) == 1
@@ -416,7 +393,7 @@ class TestToolLoopRunnerRun:
             options, endpoint, system_builder, message_builder, runtime=None
         )
         conv = make_conversation()
-        runner.run(conv, turns=None)
+        runner.run(conv, turns=None, context=None)
 
         call = endpoint.calls[0]
         assert call["model"] == "my-model"
@@ -431,7 +408,9 @@ class TestToolLoopRunnerRun:
         )
         # Create enough responses for 7 iterations
         endpoint = MockChatCompletionsEndpoint(
-            responses=[make_completion_response(text=f"Response {i}") for i in range(10)]
+            responses=[
+                make_completion_response(text=f"Response {i}") for i in range(10)
+            ]
         )
         system_builder = MockSystemMessageBuilder()
         message_builder = MockMessageListBuilder()
@@ -440,7 +419,7 @@ class TestToolLoopRunnerRun:
             options, endpoint, system_builder, message_builder, runtime=None
         )
         conv = make_conversation()
-        runner.run(conv, turns=None)
+        runner.run(conv, turns=None, context=None)
 
         # With no tool calls, should only make 1 call
         assert endpoint._call_count == 1
@@ -463,7 +442,7 @@ class TestToolLoopRunnerRun:
             options, endpoint, system_builder, message_builder, runtime=None
         )
         conv = make_conversation()
-        runner.run(conv, turns=None)
+        runner.run(conv, turns=None, context=None)
 
         assert endpoint.calls[0]["options"] == {}
 
@@ -485,7 +464,7 @@ class TestToolLoopRunnerRun:
             options, endpoint, system_builder, message_builder, runtime=None
         )
         conv = make_conversation(make_turn("Hello", "Hi"))
-        runner.run(conv, turns=None)
+        runner.run(conv, turns=None, context=None)
 
         # The tool_call_loop.run was called, which means the context was created
         # We can verify by checking that the endpoint was called (which means the loop ran)
@@ -513,7 +492,7 @@ class TestToolLoopRunnerRun:
             options, endpoint, system_builder, message_builder, runtime=None
         )
         conv = make_conversation()
-        runner.run(conv, turns=None)
+        runner.run(conv, turns=None, context=None)
 
         messages = endpoint.calls[0]["messages"]
         # Should have: 2 existing messages + 1 instruction message
@@ -542,7 +521,7 @@ class TestToolLoopRunnerRun:
             options, endpoint, system_builder, message_builder, runtime=None
         )
         conv = make_conversation()
-        runner.run(conv, turns=None)
+        runner.run(conv, turns=None, context=None)
 
         assert endpoint.calls[0]["system_message"] is custom_system_msg
 
@@ -553,46 +532,6 @@ class TestToolLoopRunnerRun:
 
 
 class TestToolLoopRunnerIntegration:
-    def test_full_run_with_task_list_tool(self):
-        """Test a full run where the model calls a task list tool."""
-        from bond.conversation.types import FunctionCall, ToolCall
-
-        options = ToolLoopRunnerOptions(
-            model="test-model",
-            prompt="You are helpful",
-            instruction="Add a task",
-            iterations=5,
-        )
-
-        # Create a tool call for add_tasks
-        tool_call = ToolCall(
-            id="call_1",
-            function=FunctionCall(name="add_tasks", arguments={"tasks": ["Test task"]}),
-        )
-        endpoint = MockChatCompletionsEndpoint(
-            responses=[
-                make_completion_response(
-                    text=None, tool_calls=[tool_call]
-                ),
-                make_completion_response(text="Task added!"),
-            ]
-        )
-        system_builder = MockSystemMessageBuilder()
-        message_builder = MockMessageListBuilder()
-
-        runner = ToolLoopRunner(
-            options, endpoint, system_builder, message_builder, runtime=None
-        )
-        conv = make_conversation()
-        runner.run(conv, turns=None)
-
-        # Should have made 2 calls: one with tool call, one final response
-        assert endpoint._call_count == 2
-
-        # The task should have been added to the conversation's task list
-        assert conv.task_list is not None
-        assert len(conv.task_list) == 1
-        assert conv.task_list.content[0].description == "Test task"
 
     def test_run_with_turns_limit(self):
         """Test that the turns limit is passed to the message list builder."""
@@ -615,6 +554,6 @@ class TestToolLoopRunnerIntegration:
             make_turn("First", "Response 1"),
             make_turn("Second", "Response 2"),
         )
-        runner.run(conv, turns=1)
+        runner.run(conv, turns=1, context=None)
 
         assert message_builder.calls[0]["turns"] == 1

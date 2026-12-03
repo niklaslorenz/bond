@@ -45,14 +45,8 @@ from bond.tools.pdf_tools import pdf_info, read_pdf_text
 from bond.tools.shell_tools import run_shell_commands
 from bond.tools.skill_tools import load_skill, unload_skill
 from bond.tools.stream_tools import write_to_output
-from bond.tools.task_list import (
-    add_tasks,
-    clear_completed_tasks,
-    clear_tasks,
-    complete_tasks,
-    delete_tasks,
-)
 from bond.tools.test_tool import test_confirmation
+from bond.tools.tool import ToolCallContext
 from bond.tools.toolbox import PythonToolset, Toolbox, Toolset
 from bond.tools.web.read_site import fetch_page
 from bond.tools.web.search import web_search
@@ -90,10 +84,6 @@ _default_toolsets: list[Toolset] = [
     PythonToolset("test", [test_confirmation]),
     PythonToolset("memory", [recall_memory, store_memory, retire_memory]),
     PythonToolset("skills", [load_skill, unload_skill]),
-    PythonToolset(
-        "task_list",
-        [add_tasks, complete_tasks, delete_tasks, clear_tasks, clear_completed_tasks],
-    ),
     PythonToolset(
         "working_set",
         [
@@ -507,7 +497,7 @@ class BondRuntime:
             raise ValueError(f"Unknown toolset name: {toolset_name}")
         return toolset
 
-    def build_toolbox(self, toolset_names: list[str]) -> Toolbox:
+    def build_toolbox(self, toolset_names: list[str]) -> Toolbox[ToolCallContext]:
         return Toolbox([self.get_toolset(name) for name in toolset_names])
 
     def get_persona(self, persona_name: str) -> Result[PersonaConfig, str]:

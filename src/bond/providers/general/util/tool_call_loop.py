@@ -11,16 +11,17 @@ from bond.conversation.types import (
     ToolMessage,
 )
 from bond.endpoints.chat_completions import ChatCompletionsEndpoint
-from bond.tools.tool import ToolCallContext
 from bond.tools.toolbox import Toolbox
 
 logger = logging.getLogger(__name__)
 
 
-class ToolCallLoop:
+class ToolCallLoop[T]:
 
-    def __init__(self, toolbox: Toolbox, chat_completions: ChatCompletionsEndpoint):
-        self._toolbox = toolbox
+    def __init__(
+        self, toolbox: Toolbox[T] | None, chat_completions: ChatCompletionsEndpoint
+    ):
+        self._toolbox = toolbox or Toolbox([])
         self._chat_completions = chat_completions
 
     def run(
@@ -29,7 +30,7 @@ class ToolCallLoop:
         model_options: dict[str, Any],
         message_list: list[Message],
         system_msg: SystemMessage,
-        tool_context: ToolCallContext,
+        tool_context: T,
         max_iterations: int,
         max_retries: int = 3,
     ) -> Result[list[tuple[ToolCall, ToolMessage]], str]:
@@ -41,7 +42,6 @@ class ToolCallLoop:
 
         Returns Failure if the chat completions endpoint raises.
         """
-        assert self._toolbox is not None  # guaranteed by the caller
         tool_calls: list[tuple[ToolCall, ToolMessage]] = []
         for _ in range(max_iterations):
             try:

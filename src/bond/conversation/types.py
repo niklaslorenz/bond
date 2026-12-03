@@ -5,6 +5,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, Field, field_serializer, field_validator
 
+from bond.subsystems.ems.types import EMSMetadata
 from bond.util import UtcDateTime
 
 
@@ -117,6 +118,7 @@ class UsageInfo(BaseModel):
 
 class ConversationMetadata(BaseModel):
     mistral_cache_key: str | None = None
+    ems: EMSMetadata | None = None
 
 
 class BaseConversationMessage(BaseModel):

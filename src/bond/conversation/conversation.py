@@ -6,7 +6,6 @@ from pydantic import BaseModel, Field, PrivateAttr
 
 from bond.conversation.cache.base import EpisodeCache
 from bond.conversation.cache.file_mapped import FileMappedEpisodeCache
-from bond.conversation.task_list import TaskList
 from bond.conversation.types import (
     ConversationMetadata,
     Episode,
@@ -32,7 +31,6 @@ class Conversation(BaseModel):
     name: str | None = None
     persona: str | None = None
     working_set: WorkingSet | None = None
-    task_list: TaskList | None = None
     available_skills: list[str] | None = None
     active_skills: list[str] | None = None
     """Active skills for this conversation.

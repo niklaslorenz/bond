@@ -5,7 +5,6 @@ from unittest.mock import MagicMock
 from returns.result import Failure, Success
 
 from bond.conversation.conversation import Conversation
-from bond.conversation.task_list import TaskList, TaskListItem
 from bond.conversation.types import SystemMessage, TextChunk
 from bond.conversation.working_set import WorkingSet
 from bond.conversation.working_set_item import TextItem
@@ -15,6 +14,7 @@ from bond.providers.general.util.default_system_message_builder import (
 )
 from bond.runtime import BondRuntime
 from bond.skill import Skill, render_skill_md
+from bond.subsystems.ems.task_list_item import TaskListItem
 
 # ---------------------------------------------------------------------------
 # Helpers / fixtures
@@ -41,42 +41,6 @@ def make_conversation_with_working_set(
     for item_text in items or ["Item 1", "Item 2"]:
         working_set.add_item(TextItem(text=item_text))
     conv.working_set = working_set
-    return conv
-
-
-def make_conversation_with_task_list(
-    items: list[tuple[str, bool]] | None = None,
-) -> Conversation:
-    """Create a conversation with a task list.
-
-    Args:
-        items: List of (description, is_complete) tuples.
-    """
-    conv = Conversation()
-    task_list = TaskList()
-    for desc, complete in items or [("Task 1", False), ("Task 2", True)]:
-        item = TaskListItem(index=len(task_list), description=desc, is_complete=complete)
-        task_list.content.append(item)
-    conv.task_list = task_list
-    return conv
-
-
-def make_full_conversation(
-    prefix_summary: str | None = "Previous context",
-    working_set_items: list[str] | None = None,
-    task_list_items: list[tuple[str, bool]] | None = None,
-) -> Conversation:
-    """Create a conversation with all context elements."""
-    conv = make_conversation_with_prefix_summary(prefix_summary)
-    conv.working_set = WorkingSet()
-    for item_text in working_set_items or ["Working item 1"]:
-        conv.working_set.add_item(TextItem(text=item_text))
-    conv.task_list = TaskList()
-    for desc, complete in task_list_items or [("Task 1", False)]:
-        item = TaskListItem(
-            index=len(conv.task_list), description=desc, is_complete=complete
-        )
-        conv.task_list.content.append(item)
     return conv
 
 
@@ -280,8 +244,8 @@ class TestRenderSystemMessageWorkingSet:
         conv = make_conversation_with_working_set(["First item", "Second item"])
         result = builder.render_system_message(conv, "prompt")
         text = result.content[0].text
-        assert '<item index=0>' in text
-        assert '<item index=1>' in text
+        assert "<item index=0>" in text
+        assert "<item index=1>" in text
 
 
 # ---------------------------------------------------------------------------
@@ -292,9 +256,7 @@ class TestRenderSystemMessageWorkingSet:
 class TestRenderSystemMessageTaskList:
     def test_include_task_list_with_items(self):
         builder = DefaultSystemMessageBuilder(include_task_list=True)
-        conv = make_conversation_with_task_list(
-            [("Task 1", False), ("Task 2", True)]
-        )
+        conv = make_conversation_with_task_list([("Task 1", False), ("Task 2", True)])
         result = builder.render_system_message(conv, "You are helpful")
         assert result is not None
         text = result.content[0].text

@@ -79,10 +79,10 @@ class AsyncAgentLoop:
         # Derived state, (re)built by _reconcile_state() from self._conversation
         self._persona_id: str | None = None
         self._persona: Persona | None = None
-        self._persona_toolbox: Toolbox | None = None
+        self._persona_toolbox: Toolbox[ToolCallContext] | None = None
         self._tool_call_context: ToolCallContext = tool_call_context
         self._loaded_skill_toolsets: dict[str, set[str]] = {}
-        self._skill_toolbox = Toolbox([])
+        self._skill_toolbox: Toolbox[ToolCallContext] = Toolbox([])
         self._agent_turn: AsyncAgentTurn | None = None
         self._in_turn = False
         self._reconcile_state()
@@ -404,8 +404,8 @@ class AsyncAgentLoop:
 
 
 def _do_tool_call(
-    persona_toolbox: Toolbox,
-    skill_toolbox: Toolbox,
+    persona_toolbox: Toolbox[ToolCallContext],
+    skill_toolbox: Toolbox[ToolCallContext],
     function_call: FunctionCall,
     context: ToolCallContext,
 ) -> Result[str, str]:

@@ -1,6 +1,6 @@
 import json
 from abc import ABC, abstractmethod
-from typing import Any, Collection
+from typing import Any, Collection, Generic, ParamSpec, TypeVar
 
 from returns.result import Failure, Result, Success
 
@@ -9,27 +9,27 @@ from bond.tools.tool import BondTool, Tool, ToolCallContext
 from . import logger
 
 
-class ActiveToolset:
-    def __init__(self, tools: list[BondTool]):
+class ActiveToolset[T]:
+    def __init__(self, tools: list[BondTool[T, Any]]):
         self._tools = tools
         self._tool_map = {tool.description.function.name: tool for tool in tools}
 
     @property
-    def tools(self) -> list[BondTool]:
+    def tools(self) -> list[BondTool[T, Any]]:
         return list(self._tools)
 
     @property
     def tool_descriptions(self) -> list[Tool]:
         return [tool.description for tool in self._tools]
 
-    def get_tool(self, name: str) -> BondTool | None:
+    def get_tool(self, name: str) -> BondTool[T, Any] | None:
         return self._tool_map.get(name)
 
     def release(self):
         pass
 
 
-class Toolset[ActiveToolsetType: ActiveToolset](ABC):
+class Toolset[T](ABC):
     """Abstract base class for toolsets."""
 
     def __init__(self, name: str):
@@ -40,10 +40,10 @@ class Toolset[ActiveToolsetType: ActiveToolset](ABC):
         return self._name
 
     @abstractmethod
-    def activate(self) -> ActiveToolsetType: ...
+    def activate(self) -> ActiveToolset[T]: ...
 
 
-class PythonToolset(Toolset):
+class PythonToolset[T](Toolset[T]):
     """A toolset that holds a static list of Python-based BondTools."""
 
     def __init__(self, name: str, tools: list[BondTool]):
@@ -75,7 +75,7 @@ def prefix_tool_description(description: Tool, prefix: str) -> Tool:
     )
 
 
-class PrefixedToolset(Toolset):
+class PrefixedToolset[T](Toolset[T]):
     """Wraps a toolset and exposes it under a namespaced name.
 
     The toolset's name and every tool's ``function.name`` get ``prefix``
@@ -89,7 +89,7 @@ class PrefixedToolset(Toolset):
         self._toolset = toolset
         self._prefix = prefix
 
-    def activate(self) -> "ActivePrefixedToolset":
+    def activate(self) -> "ActivePrefixedToolset[T]":
         active = self._toolset.activate()
         tools = [
             BondTool(
@@ -100,7 +100,7 @@ class PrefixedToolset(Toolset):
         return ActivePrefixedToolset(tools, active)
 
 
-class ActivePrefixedToolset(ActiveToolset):
+class ActivePrefixedToolset[T](ActiveToolset[T]):
     def __init__(self, tools: list[BondTool], wrapped: ActiveToolset):
         super().__init__(tools)
         self._wrapped = wrapped
@@ -109,10 +109,10 @@ class ActivePrefixedToolset(ActiveToolset):
         self._wrapped.release()
 
 
-class Toolbox:
-    def __init__(self, toolsets: Collection[Toolset]):
+class Toolbox[T]:
+    def __init__(self, toolsets: Collection[Toolset[T]]):
         self._toolsets = {toolset.name: toolset for toolset in toolsets}
-        self._active_toolsets: dict[str, ActiveToolset] = {
+        self._active_toolsets: dict[str, ActiveToolset[T]] = {
             toolset.name: toolset.activate() for toolset in toolsets
         }
         self._tool_toolset_map: dict[str, str] = {}
@@ -127,7 +127,7 @@ class Toolbox:
                 self._tool_toolset_map[tool_name] = toolset_name
                 self._all_tool_descriptions.append(tool_description)
 
-    def add_toolset(self, toolset: Toolset) -> ActiveToolset:
+    def add_toolset(self, toolset: Toolset[T]) -> ActiveToolset[T]:
         if toolset.name in self._toolsets:
             raise ValueError("Duplicate toolset name")
         active_toolset: ActiveToolset = toolset.activate()
@@ -163,7 +163,7 @@ class Toolbox:
         self,
         tool_name: str,
         arguments: dict[str, Any],
-        context: ToolCallContext,
+        context: T,
     ) -> Result[str, str]:
         if (tool := self._find_tool(tool_name)) is None:
             logger.warning(f"Tried to call unknown tool: {tool_name}")
@@ -191,10 +191,10 @@ class Toolbox:
         return list(self._toolsets.keys())
 
     @property
-    def toolsets(self) -> list[Toolset]:
+    def toolsets(self) -> list[Toolset[T]]:
         return list(self._toolsets.values())
 
-    def _find_tool(self, name: str) -> BondTool | None:
+    def _find_tool(self, name: str) -> BondTool[T, Any] | None:
         if (toolset_name := self._tool_toolset_map.get(name)) is None:
             return None
         if (active_toolset := self._active_toolsets.get(toolset_name)) is None:

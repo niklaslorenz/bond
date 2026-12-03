@@ -12,6 +12,7 @@ from typing import (
     Literal,
     ParamSpec,
     TextIO,
+    TypeVar,
 )
 
 from pydantic import BaseModel
@@ -258,32 +259,31 @@ class Tool(BaseModel):
 
 
 P = ParamSpec("P")
+T = TypeVar("T")
 
 
-class BondTool(Generic[P]):
+class BondTool(Generic[T, P]):
 
     def __init__(
         self,
-        base_fn: Callable[Concatenate[ToolCallContext, P], ToolReturnType],
+        base_fn: Callable[Concatenate[T, P], ToolReturnType],
         tool: Tool,
     ):
         self.base_fn = base_fn
         self.description = tool
 
-    def __call__(
-        self, context: ToolCallContext, *args: P.args, **kwargs: P.kwargs
-    ) -> ToolReturnType:
+    def __call__(self, context: T, *args: P.args, **kwargs: P.kwargs) -> ToolReturnType:
         return self.base_fn(context, *args, **kwargs)
 
 
 def _build_tool(
-    base_fn: Callable[Concatenate[ToolCallContext, P], ToolReturnType],
+    base_fn: Callable[Concatenate[T, P], ToolReturnType],
     name: str,
     description: str,
     parameters: dict[str, FunctionParameter],
     required: list[str] | None,
     strict: bool,
-) -> BondTool[P]:
+) -> BondTool[T, P]:
     tool = BondTool(
         base_fn,
         Tool(
@@ -310,8 +310,8 @@ def tool(
     strict: bool = False,
 ):
     def build(
-        base_fn: Callable[Concatenate[ToolCallContext, P], ToolReturnType],
-    ) -> BondTool[P]:
+        base_fn: Callable[Concatenate[T, P], ToolReturnType],
+    ) -> BondTool[T, P]:
         return _build_tool(
             base_fn,
             name=name,

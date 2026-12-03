@@ -4,7 +4,6 @@ import pytest
 
 from bond.conversation.cache.file_mapped import FileMappedEpisodeCache
 from bond.conversation.conversation import Conversation
-from bond.conversation.task_list import TaskList
 from bond.conversation.types import (
     AssistantConversationMessage,
     AssistantMessage,
@@ -80,7 +79,6 @@ class TestConversationCreation:
         assert conv.name is None
         assert conv.persona is None
         assert conv.working_set is None
-        assert conv.task_list is None
         assert isinstance(conv.metadata, ConversationMetadata)
 
     def test_creation_with_name(self):
@@ -95,11 +93,6 @@ class TestConversationCreation:
         ws = WorkingSet()
         conv = Conversation(working_set=ws)
         assert conv.working_set is ws
-
-    def test_creation_with_task_list(self):
-        tl = TaskList()
-        conv = Conversation(task_list=tl)
-        assert conv.task_list is tl
 
     def test_creation_with_metadata(self):
         meta = ConversationMetadata(mistral_cache_key="abc123")
@@ -675,13 +668,9 @@ class TestConversationSerialization:
     def test_json_roundtrip(self, tmp_path):
         """Serialization roundtrip for metadata (episodes are separate)."""
         conv = Conversation(name="test", persona="assistant")
-        conv.task_list = TaskList()
-        conv.task_list.add_item("Do something")
 
         json_str = conv.model_dump_json()
         loaded = Conversation.model_validate_json(json_str)
 
         assert loaded.name == "test"
         assert loaded.persona == "assistant"
-        assert loaded.task_list is not None
-        assert len(loaded.task_list) == 1
