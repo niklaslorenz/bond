@@ -34,6 +34,7 @@ from bond.observable import Observable
 from bond.persona import Persona
 from bond.runtime import BondRuntime
 from bond.skill import effective_active_skills, effective_available_skills
+from bond.tools import tool
 from bond.tools.shell_tools import allow_shell_commands
 from bond.tools.tool import ToolCallContext
 from bond.tools.toolbox import Toolbox
@@ -324,26 +325,15 @@ class AsyncAgentLoop:
         messages = []
         for tool_call in tool_calls:
             await self._event_queue.put(AsyncTurnToolCallEvent(tool_call))
-            if self._allow_shell_executions:
-                with allow_shell_commands():
-                    result = await self._event_loop.run_in_executor(
-                        None,
-                        _do_tool_call,
-                        self._persona_toolbox,
-                        self._skill_toolbox,
-                        tool_call.function,
-                        self._tool_call_context,
-                    )
-            else:
-                result = await self._event_loop.run_in_executor(
-                    None,
-                    _do_tool_call,
-                    self._persona_toolbox,
-                    self._skill_toolbox,
-                    tool_call.function,
-                    self._tool_call_context,
-                )
-
+            result = await self._event_loop.run_in_executor(
+                None,
+                _do_tool_call,
+                self._persona_toolbox,
+                self._skill_toolbox,
+                tool_call.function,
+                self._tool_call_context,
+                self._allow_shell_executions,
+            )
             res = (
                 result.unwrap()
                 if isinstance(result, Success)
@@ -408,20 +398,22 @@ def _do_tool_call(
     skill_toolbox: Toolbox,
     function_call: FunctionCall,
     context: ToolCallContext,
+    allow_shell_executions: bool,
 ) -> Result[str, str]:
     if persona_toolbox.has_tool(function_call.name):
-        result = persona_toolbox.call_tool(
-            function_call.name, function_call.arguments, context
-        )
+        box = persona_toolbox
     elif skill_toolbox.has_tool(function_call.name):
-        result = skill_toolbox.call_tool(
-            function_call.name, function_call.arguments, context
-        )
+        box = skill_toolbox
     else:
-        result = Failure(f"Unknown tool name: {function_call.name}")
+        fail = f"Unknown tool name: {function_call.name}"
+        logger.info(fail)
+        return Failure(fail)
 
-    if isinstance(result, Failure):
-        logger.info(f"Tool call failed: {result.failure()}")
+    if allow_shell_executions:
+        with allow_shell_commands():
+            result = box.call_tool(function_call.name, function_call.arguments, context)
+    else:
+        result = box.call_tool(function_call.name, function_call.arguments, context)
     return result
 
 
