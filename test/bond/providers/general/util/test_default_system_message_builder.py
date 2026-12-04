@@ -15,6 +15,7 @@ from bond.providers.general.util.default_system_message_builder import (
 from bond.runtime import BondRuntime
 from bond.skill import Skill, render_skill_md
 from bond.subsystems.ems.task_list_item import TaskListItem
+from bond.subsystems.ems.types import EMSMetadata
 
 # ---------------------------------------------------------------------------
 # Helpers / fixtures
@@ -41,6 +42,45 @@ def make_conversation_with_working_set(
     for item_text in items or ["Item 1", "Item 2"]:
         working_set.add_item(TextItem(text=item_text))
     conv.working_set = working_set
+    return conv
+
+
+def make_task_list_items(items: list[tuple[str, bool]]) -> list[TaskListItem]:
+    """Build task list items from (description, completed) tuples.
+
+    Maps the old completed-flag semantics onto the new TaskStatus:
+    completed=True -> "finished", completed=False -> "open".
+    """
+    return [
+        TaskListItem(description=desc, status="finished" if done else "open")
+        for desc, done in items
+    ]
+
+
+def make_conversation_with_task_list(
+    items: list[tuple[str, bool]],
+) -> Conversation:
+    """Create a conversation whose ems metadata holds the given task list."""
+    conv = Conversation()
+    conv.metadata.ems = EMSMetadata(task_list=make_task_list_items(items))
+    return conv
+
+
+def make_full_conversation(
+    prefix_summary: str | None = None,
+    working_set_items: list[str] | None = None,
+    task_list_items: list[tuple[str, bool]] | None = None,
+) -> Conversation:
+    """Create a conversation with prefix summary, working set and task list."""
+    conv = make_conversation_with_prefix_summary(prefix_summary)
+    if working_set_items is not None:
+        conv.working_set = WorkingSet()
+        for item_text in working_set_items:
+            conv.working_set.add_item(TextItem(text=item_text))
+    if task_list_items is not None:
+        conv.metadata.ems = EMSMetadata(
+            task_list=make_task_list_items(task_list_items)
+        )
     return conv
 
 
@@ -278,7 +318,7 @@ class TestRenderSystemMessageTaskList:
         """If enabled but task list is empty, should just return prompt."""
         builder = DefaultSystemMessageBuilder(include_task_list=True)
         conv = Conversation()
-        conv.task_list = TaskList()  # Empty task list
+        conv.metadata.ems = EMSMetadata()  # Empty task list
         result = builder.render_system_message(conv, "You are helpful")
         assert result is not None
         assert result.content[0].text == "You are helpful"
@@ -317,8 +357,8 @@ class TestRenderSystemMessageTaskList:
         )
         result = builder.render_system_message(conv, "prompt")
         text = result.content[0].text
-        assert "[ ] Incomplete task" in text
-        assert "[x] Complete task" in text
+        assert "- [ ] Incomplete task" in text
+        assert "- [x] Complete task" in text
 
 
 # ---------------------------------------------------------------------------
@@ -408,8 +448,9 @@ class TestRenderSystemMessageCombined:
             include_task_list=True,
         )
         conv = make_conversation_with_working_set(["WS item"])
-        conv.task_list = TaskList()
-        conv.task_list.add_item("TL item")
+        conv.metadata.ems = EMSMetadata(
+            task_list=[TaskListItem(description="TL item", status="open")]
+        )
         result = builder.render_system_message(conv, None)
         assert result is not None
         text = result.content[0].text
