@@ -1,8 +1,9 @@
 from dataclasses import dataclass
-from typing import Any, OrderedDict, Sequence
+from typing import TYPE_CHECKING, Any, ClassVar, OrderedDict, Sequence
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
+from bond.capabilities.types import SystemMessageMetadata
 from bond.conversation.conversation import Conversation
 from bond.conversation.types import (
     Message,
@@ -14,10 +15,14 @@ from bond.conversation.types import (
 from bond.endpoints.chat_completions import ChatCompletionsEndpoint
 from bond.providers.general.util import ToolCallLoop
 from bond.providers.general.util.markdown_renderer import MarkdownRenderer
+from bond.subsystems.base import Subsystem
 from bond.subsystems.ems.task_list_item import TaskListItem, TaskStatus
 from bond.subsystems.ems.types import EMSMetadata
 from bond.tools.tool import FunctionParameter, tool
 from bond.tools.toolbox import PythonToolset, Toolbox
+
+if TYPE_CHECKING:
+    from bond.runtime import BondRuntime
 
 
 @dataclass
@@ -115,14 +120,68 @@ class ExtractTasksOptions(BaseModel):
     iterations: int
 
 
-class EMSOptions(BaseModel):
+class EmsOptions(BaseModel):
     extract_tasks: ExtractTasksOptions
 
 
-class EpisodicMemorySubsystem:
-    def __init__(self, options: EMSOptions, chat_completions: ChatCompletionsEndpoint):
+class EmsSystemMessageMetadata(SystemMessageMetadata):
+    """System-message payload produced by the EMS subsystem.
+
+    Carries the raw task list; the system message builder serializes it
+    generically (``model_dump`` → ``dict_to_xml``) — no pre-rendering here.
+    """
+
+    task_list: list[TaskListItem] = Field(default_factory=list)
+
+
+class Ems(Subsystem):
+    """Episodic memory subsystem (EMS): maintains the conversation's task list."""
+
+    type: ClassVar[str] = "ems"
+
+    def __init__(self, options: EmsOptions, chat_completions: ChatCompletionsEndpoint):
         self._options = options
         self._chat_completions = chat_completions
+
+    @classmethod
+    def from_config(cls, config: dict[str, Any], runtime: "BondRuntime") -> "Ems":
+        """Build from a persona config block, e.g. ``{"type": "ems", "provider": "mistral", "extract_tasks": {...}}``.
+
+        ``provider`` names the provider whose chat-completions endpoint runs
+        the task-extraction loop (same lookup as persona ``generation``
+        blocks). Options besides ``type``/``provider`` are validated as
+        :class:`EmsOptions`.
+        """
+        options = EmsOptions.model_validate(
+            {k: v for k, v in config.items() if k not in ("type", "provider")}
+        )
+        provider_name = config.get("provider")
+        if provider_name is None:
+            raise ValueError(
+                "EMS subsystem config requires a 'provider' key naming the "
+                "provider used for task extraction"
+            )
+        provider = runtime.get_provider(provider_name)
+        chat_completions = provider.chat_completions()
+        if chat_completions is None:
+            raise ValueError(
+                f"Provider '{provider_name}' does not support chat completions; "
+                "required by the EMS subsystem"
+            )
+        return cls(options, chat_completions)
+
+    def get_system_message_metadata(
+        self, conversation: Conversation
+    ) -> SystemMessageMetadata | None:
+        ems = conversation.metadata.ems
+        if ems is None or not ems.task_list:
+            return None
+        return EmsSystemMessageMetadata(
+            title="task-list",
+            source="self-maintained",
+            trust_level="imperfect",
+            task_list=ems.task_list,
+        )
 
     def consolidate_entries(self, entries: Sequence[EpisodicEvent]):
         # Consolidate preprocessed episodes into the memory

@@ -6,7 +6,11 @@ from uuid import uuid4
 from returns.result import Result
 
 from bond.capabilities.generation import GenerationTriggers
-from bond.capabilities.types import MessageListBuilder, SystemMessageBuilder
+from bond.capabilities.types import (
+    MessageListBuilder,
+    SystemMessageBuilder,
+    SystemMessageMetadata,
+)
 from bond.conversation.conversation import Conversation
 from bond.conversation.types import AssistantConversationMessage, UsageInfo
 from bond.endpoints.chat_completions import CompletionChunk
@@ -52,6 +56,7 @@ class MistralGeneration(DefaultGenerationCapability):
         callback: Callable[[CompletionChunk], None] | None,
         tools: list[Tool] | None,
         model_options: dict[str, Any] | None = None,
+        subsystem_metadata: list[SystemMessageMetadata] | None = None,
     ) -> Result[tuple[AssistantConversationMessage, UsageInfo], str]:
         # Get or generate the cache key
         cache_key = conversation.metadata.mistral_cache_key
@@ -66,5 +71,10 @@ class MistralGeneration(DefaultGenerationCapability):
         }
 
         return super().generate(
-            conversation, triggers, callback, tools, mistral_options
+            conversation,
+            triggers,
+            callback,
+            tools,
+            mistral_options,
+            subsystem_metadata=subsystem_metadata,
         )

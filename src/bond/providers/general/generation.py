@@ -4,7 +4,11 @@ from pydantic import BaseModel
 from returns.result import Failure, Result, Success
 
 from bond.capabilities.generation import GenerationTriggers
-from bond.capabilities.types import MessageListBuilder, SystemMessageBuilder
+from bond.capabilities.types import (
+    MessageListBuilder,
+    SystemMessageBuilder,
+    SystemMessageMetadata,
+)
 from bond.conversation.conversation import Conversation
 from bond.conversation.types import (
     AssistantConversationMessage,
@@ -55,6 +59,7 @@ class DefaultGenerationCapability:
         callback: Callable[[CompletionChunk], None] | None,
         tools: list[Tool] | None,
         model_options: dict[str, Any] | None = None,
+        subsystem_metadata: list[SystemMessageMetadata] | None = None,
     ) -> Result[tuple[AssistantConversationMessage, UsageInfo], str]:
         can_stream = self._chat_completions.supports_streaming()
         should_stream = callback is not None
@@ -62,7 +67,9 @@ class DefaultGenerationCapability:
             return Failure("Streaming is not supported by the provided endpoint")
 
         system_message = self._system_message_builder.render_system_message(
-            conversation, self._options.system_prompt
+            conversation,
+            self._options.system_prompt,
+            subsystem_metadata=subsystem_metadata,
         )
         messages = self._message_list_builder.render_conversation(conversation)
 

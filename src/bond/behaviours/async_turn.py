@@ -136,6 +136,12 @@ class AsyncAgentTurn:
                 self._loop,
             )
 
+        subsystem_metadata = [
+            metadata
+            for subsystem in self._persona.subsystems
+            if (metadata := subsystem.get_system_message_metadata(conversation))
+            is not None
+        ]
         response = await self._loop.run_in_executor(
             None,
             self._generation.generate,
@@ -143,6 +149,7 @@ class AsyncAgentTurn:
             triggers,
             insert_chunk if self._stream else None,
             tools,
+            subsystem_metadata,
         )
         if isinstance(response, Failure):
             await self._event_queue.put(AsyncTurnErrorEvent(response.failure()))

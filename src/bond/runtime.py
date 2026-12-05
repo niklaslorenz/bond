@@ -9,7 +9,7 @@ import json
 import logging
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import Type
+from typing import Any, Type
 
 from mcp import StdioServerParameters
 from returns.result import Failure, Result, Success
@@ -27,6 +27,7 @@ from bond.providers.ollama.ollama import Ollama
 from bond.providers.provider import Provider
 from bond.registry import MappedEntryRegistry, NamedEntryRegistry
 from bond.skill import Skill
+from bond.subsystems.base import Subsystem
 from bond.tools.file_system import (
     apply_patch,
     create_file,
@@ -341,6 +342,7 @@ class BondRuntime:
         self._plugin_registry = NamedEntryRegistry[BondPlugin]()
         self._persona_type_registry = NamedEntryRegistry[Type[PersonaConfig]]()
         self._provider_type_registry = NamedEntryRegistry[Type[Provider]]()
+        self._subsystem_type_registry = NamedEntryRegistry[Type[Subsystem]]()
         self._toolset_registry = MappedEntryRegistry[Toolset](
             lambda toolset: toolset.name
         )
@@ -370,6 +372,7 @@ class BondRuntime:
         )
         self._register_builtin_toolsets()
         self._register_builtin_provider_types()
+        self._register_builtin_subsystem_types()
         self._register_mcp_toolsets()
         self._load_plugins()
         return self._environment
@@ -389,6 +392,7 @@ class BondRuntime:
         self._environment = DynamicRuntimeEnvironment(config_dir, data_dir)
         self._register_builtin_toolsets()
         self._register_builtin_provider_types()
+        self._register_builtin_subsystem_types()
         self._register_mcp_toolsets()
         self._load_plugins(enable_plugins)
         return self._environment
@@ -473,6 +477,9 @@ class BondRuntime:
     @property
     def provider_type_registry(self) -> NamedEntryRegistry[Type[Provider]]:
         return self._provider_type_registry
+
+    def subsystem_type_registry(self) -> NamedEntryRegistry[Type[Subsystem]]:
+        return self._subsystem_type_registry
 
     @property
     def persona_type_registry(self) -> NamedEntryRegistry[Type[PersonaConfig]]:
@@ -574,6 +581,35 @@ class BondRuntime:
     def _register_builtin_provider_types(self):
         for k, v in _default_provider_types.items():
             self._provider_type_registry.register(k, v)
+
+    def _register_builtin_subsystem_types(self):
+        # Lazy import: ems.system pulls in conversation + providers, which must
+        # not be loaded at runtime-module import time.
+        from bond.subsystems.ems.system import Ems
+
+        self._subsystem_type_registry.register(Ems.type, Ems)
+
+    def build_subsystems(self, configs: list[dict[str, Any]]) -> list[Subsystem]:
+        """Instantiate subsystems from persona config blocks.
+
+        Each block must have a ``"type"`` key naming a registered subsystem
+        type; the whole block (including ``"type"``) is passed to that type's
+        ``from_config``.
+        """
+        subsystems: list[Subsystem] = []
+        for config in configs:
+            type_name = config.get("type")
+            if type_name is None:
+                raise ValueError(
+                    f"Missing subsystem type in {config}. Valid values are {self._subsystem_type_registry.get_names()}"
+                )
+            subsystem_type = self._subsystem_type_registry.get(type_name)
+            if subsystem_type is None:
+                raise ValueError(
+                    f"Unknown subsystem type: {type_name}. Valid values are {self._subsystem_type_registry.get_names()}"
+                )
+            subsystems.append(subsystem_type.from_config(config, self))
+        return subsystems
 
     def _register_mcp_toolsets(self):
         for mcp_toolset in self.get_bond_config().mcp:

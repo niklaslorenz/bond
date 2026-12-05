@@ -18,6 +18,7 @@ from bond.capabilities.memory import MemoryCapability
 from bond.capabilities.summarization import SummarizationCapability
 from bond.capabilities.thought_condensation import ThoughtCondensationCapability
 from bond.capabilities.tts import TTSCapability
+from bond.subsystems.base import Subsystem
 from bond.tools.tool import ToolCallContext
 from bond.tools.toolbox import Toolbox
 
@@ -75,6 +76,7 @@ class Persona:
     toolsets: list[str]
     runtime: "BondRuntime"
     managed_directories: list[ManagedDirectory] = field(default_factory=list)
+    subsystems: list[Subsystem] = field(default_factory=list)
 
     def release(self):
         if self.memory is not None:
@@ -143,6 +145,9 @@ class PersonaConfig(BaseModel):
     memory: dict[str, Any] | None = None
 
     toolsets: list[str] = Field(default_factory=list)
+    subsystems: list[dict[str, Any]] = Field(default_factory=list)
+    """Subsystem config blocks, e.g. ``[{"type": "ems", ...}]``. Instantiated
+    via ``BondRuntime.build_subsystems`` in :meth:`instantiate`."""
     available_skills: list[str] = Field(default_factory=list)
     active_skills: list[str] = Field(default_factory=list)
     """Skills that are active by default in conversations with this persona.
@@ -298,6 +303,7 @@ class PersonaConfig(BaseModel):
             .map(lambda x: x.memory(self.memory or {}, runtime))
             .value_or(None)
         )
+        subsystems = runtime.build_subsystems(self.subsystems)
         return Persona(
             self.name,
             self,
@@ -309,6 +315,7 @@ class PersonaConfig(BaseModel):
             self.toolsets,
             runtime,
             managed_directories=self.managed_directories,
+            subsystems=subsystems,
         )
 
 

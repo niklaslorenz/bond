@@ -1,6 +1,8 @@
 from abc import ABC, abstractmethod
 from typing import Callable, Iterable
 
+from pydantic import BaseModel
+
 from bond.conversation.conversation import Conversation
 from bond.conversation.types import (
     AssistantConversationMessage,
@@ -59,12 +61,38 @@ class ConversationRenderer[T](ABC):
         )
 
 
+class SystemMessageMetadata(BaseModel):
+    """Metadata a subsystem wants to inject into the system message.
+
+    A subsystem produces this for a conversation (via
+    ``Subsystem.get_system_message_metadata``); the agent loop collects the
+    entries and passes them to ``SystemMessageBuilder.render_system_message``,
+    which renders each one as an XML section in the system prompt.
+
+    Attributes:
+        title: Section title; used as the XML wrapper tag by the default
+            renderer (e.g. ``"task-list"`` renders as ``<task-list>``).
+        source: Where this data comes from (rendered as ``<source>``).
+        trust_level: Free-form reliability description (rendered as
+            ``<reliability>``), e.g. ``"imperfect"``, ``"trusted"`` — each
+            subsystem describes it as detailed as it sees fit.
+
+    Subclasses add the actual payload fields; the renderer serializes them
+    generically via ``model_dump(mode="json")``.
+    """
+
+    title: str
+    source: str
+    trust_level: str
+
+
 class SystemMessageBuilder(ABC):
     @abstractmethod
     def render_system_message(
         self,
         conversation: Conversation,
         prompt: str | None,
+        subsystem_metadata: list[SystemMessageMetadata] | None = None,
     ) -> SystemMessage | None: ...
 
 

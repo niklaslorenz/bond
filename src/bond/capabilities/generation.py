@@ -3,6 +3,7 @@ from typing import Protocol
 from pydantic import BaseModel
 from returns.result import Result
 
+from bond.capabilities.types import SystemMessageMetadata
 from bond.conversation.conversation import Conversation
 from bond.conversation.types import (
     AssistantConversationMessage,
@@ -28,4 +29,5 @@ class GenerationCapability(Protocol):
         triggers: GenerationTriggers,
         callback: ChatCompletionStreamCallback | None,
         tools: list[Tool] | None,
+        subsystem_metadata: list[SystemMessageMetadata] | None = None,
     ) -> Result[tuple[AssistantConversationMessage, UsageInfo], str]: ...

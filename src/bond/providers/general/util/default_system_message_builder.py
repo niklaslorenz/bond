@@ -1,11 +1,13 @@
 import logging
 from typing import TYPE_CHECKING
+from xml.sax.saxutils import escape
 
 from returns.result import Success
 
-from bond.capabilities.types import SystemMessageBuilder
+from bond.capabilities.types import SystemMessageBuilder, SystemMessageMetadata
 from bond.conversation.conversation import Conversation
 from bond.conversation.types import SystemMessage, TextChunk
+from bond.providers.general.util.xml_serializer import dict_to_xml, sanitize_tag_name
 from bond.skill import (
     effective_active_skills,
     effective_available_skills,
@@ -24,7 +26,7 @@ class DefaultSystemMessageBuilder(SystemMessageBuilder):
     System Message Builder that composes a prompt with context elements from the conversation, such as:
     - Episode Prefix Summary
     - Working Set
-    - Task List
+    - Subsystem metadata sections (e.g. the EMS task list)
     - Available / Active Skills
     - Managed Directories
     """
@@ -34,24 +36,21 @@ class DefaultSystemMessageBuilder(SystemMessageBuilder):
         *,
         include_prefix_summary: bool = False,
         include_working_set: bool = False,
-        include_task_list: bool = False,
         include_skills: bool = False,
         include_managed_directories: bool = False,
-        render_tasklist_as_unicode: bool = False,
         runtime: "BondRuntime | None" = None,
     ):
         self._include_prefix_summary = include_prefix_summary
         self._include_working_set = include_working_set
-        self._include_task_list = include_task_list
         self._include_skills = include_skills
         self._include_managed_directories = include_managed_directories
-        self._render_tasklist_as_unicode = render_tasklist_as_unicode
         self._runtime = runtime
 
     def render_system_message(
         self,
         conversation: Conversation,
         prompt: str | None,
+        subsystem_metadata: list[SystemMessageMetadata] | None = None,
     ) -> SystemMessage | None:
         episode = conversation.last_episode
         context_sections: list[str] = []
@@ -70,21 +69,8 @@ class DefaultSystemMessageBuilder(SystemMessageBuilder):
                 "</working-set>"
             )
 
-        if (
-            self._include_task_list
-            and conversation.metadata.ems is not None
-            and (task_list := conversation.metadata.ems.task_list) is not None
-            and len(task_list) > 0
-        ):
-            context_sections.append(
-                "<task-list>\n"
-                "<reliability>imperfect</reliability>\n"
-                "<source>self-maintained</source>\n"
-                "<content>\n"
-                f"{"\n".join((item.render_unicode() if self._render_tasklist_as_unicode else item.render_markdown() for item in task_list))}\n"
-                "</content>\n"
-                "</task-list>"
-            )
+        for metadata in subsystem_metadata or []:
+            context_sections.append(self._render_subsystem_metadata_section(metadata))
 
         if self._include_skills or self._include_managed_directories:
             runtime = self._get_runtime()
@@ -121,6 +107,28 @@ class DefaultSystemMessageBuilder(SystemMessageBuilder):
             else None
         )
         return system_prompt
+
+    def _render_subsystem_metadata_section(self, metadata: SystemMessageMetadata) -> str:
+        """Render one subsystem metadata entry as an XML section.
+
+        The ``title`` becomes the wrapper tag (sanitized to a valid XML name),
+        ``trust_level``/``source`` become the header tags, and the remaining
+        payload fields are serialized generically via ``model_dump`` →
+        :func:`dict_to_xml` inside ``<content>``.
+        """
+        tag = sanitize_tag_name(metadata.title)
+        payload = metadata.model_dump(
+            mode="json", exclude={"title", "source", "trust_level"}
+        )
+        return (
+            f"<{tag}>\n"
+            f"<reliability>{escape(metadata.trust_level)}</reliability>\n"
+            f"<source>{escape(metadata.source)}</source>\n"
+            "<content>\n"
+            f"{dict_to_xml(payload)}\n"
+            "</content>\n"
+            f"</{tag}>"
+        )
 
     def _get_runtime(self) -> "BondRuntime":
         """Return the configured runtime, falling back to the singleton."""
