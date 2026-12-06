@@ -4,12 +4,8 @@ from typing import TYPE_CHECKING, Any, Type
 from bond.providers.general.generation import (
     DefaultGenerationOptions,
 )
+from bond.providers.general.instruct import DefaultInstructCapability
 from bond.providers.general.memory import DefaultMemoryCapability, DefaultMemoryOptions
-from bond.providers.general.summarization import (
-    DefaultSummarizationCapability,
-    DefaultSummarizationOptions,
-)
-from bond.providers.general.summarization_fns import chunked_markdown_summary
 from bond.providers.general.thought_condensation import (
     DefaultThoughtCondensationOptions,
 )
@@ -55,25 +51,14 @@ class Mistral:
     def tts_endpoint(self) -> MistralTTS:
         return self._tts
 
-    def summarization(
+    def instruct(
         self,
         config: dict[str, Any],
         runtime: "BondRuntime | None" = None,
-    ) -> DefaultSummarizationCapability:
-        options = DefaultSummarizationOptions.model_validate(config)
-        options.resolve(runtime)
-        return DefaultSummarizationCapability(
-            options,
-            self.chat_completions(),
-            MistralMessageListBuilder(
-                condensed=True,
-                include_framework_messages=self.config.enable_framework_messages,
-                mock_starting_assistant_message=True,
-                mock_ending_tool_calls=True,
-            ),
-            DefaultSystemMessageBuilder(include_prefix_summary=True),
-            chunked_markdown_summary,
-        )
+    ) -> DefaultInstructCapability:
+        # Default markdown composer; a Mistral-native composer can be injected
+        # here later if the endpoint needs a different input format.
+        return DefaultInstructCapability(self.chat_completions())
 
     def generation(
         self,

@@ -3,7 +3,11 @@
 from typing import Any
 from unittest.mock import MagicMock, patch
 
-from bond.capabilities.types import MessageListBuilder, SystemMessageBuilder
+from bond.capabilities.types import (
+    MessageListBuilder,
+    SystemMessageBuilder,
+    SystemMessageMetadata,
+)
 from bond.conversation.conversation import Conversation
 from bond.conversation.types import (
     AssistantConversationMessage,
@@ -153,8 +157,15 @@ class MockSystemMessageBuilder(SystemMessageBuilder):
         self,
         conversation: Conversation,
         prompt: str | None,
+        subsystem_metadata: list[SystemMessageMetadata] | None = None,
     ) -> SystemMessage | None:
-        self.calls.append({"conversation": conversation, "prompt": prompt})
+        self.calls.append(
+            {
+                "conversation": conversation,
+                "prompt": prompt,
+                "subsystem_metadata": subsystem_metadata,
+            }
+        )
         return self._return_value
 
 

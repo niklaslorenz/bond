@@ -4,6 +4,7 @@ from unittest.mock import MagicMock
 
 from returns.result import Failure, Success
 
+from bond.capabilities.types import SystemMessageMetadata
 from bond.conversation.conversation import Conversation
 from bond.conversation.types import SystemMessage, TextChunk
 from bond.conversation.working_set import WorkingSet
@@ -15,7 +16,6 @@ from bond.providers.general.util.default_system_message_builder import (
 from bond.runtime import BondRuntime
 from bond.skill import Skill, render_skill_md
 from bond.subsystems.ems.task_list_item import TaskListItem
-from bond.subsystems.ems.types import EMSMetadata
 
 # ---------------------------------------------------------------------------
 # Helpers / fixtures
@@ -45,6 +45,12 @@ def make_conversation_with_working_set(
     return conv
 
 
+class TaskListMetadata(SystemMessageMetadata):
+    """Test-local subsystem metadata carrying a raw task list payload."""
+
+    task_list: list[TaskListItem] = []
+
+
 def make_task_list_items(items: list[tuple[str, bool]]) -> list[TaskListItem]:
     """Build task list items from (description, completed) tuples.
 
@@ -57,30 +63,28 @@ def make_task_list_items(items: list[tuple[str, bool]]) -> list[TaskListItem]:
     ]
 
 
-def make_conversation_with_task_list(
+def make_task_list_metadata(
     items: list[tuple[str, bool]],
-) -> Conversation:
-    """Create a conversation whose ems metadata holds the given task list."""
-    conv = Conversation()
-    conv.metadata.ems = EMSMetadata(task_list=make_task_list_items(items))
-    return conv
+) -> TaskListMetadata:
+    """Build the subsystem metadata entry a task-list subsystem would produce."""
+    return TaskListMetadata(
+        title="task-list",
+        source="self-maintained",
+        trust_level="imperfect",
+        task_list=make_task_list_items(items),
+    )
 
 
 def make_full_conversation(
     prefix_summary: str | None = None,
     working_set_items: list[str] | None = None,
-    task_list_items: list[tuple[str, bool]] | None = None,
 ) -> Conversation:
-    """Create a conversation with prefix summary, working set and task list."""
+    """Create a conversation with prefix summary and working set."""
     conv = make_conversation_with_prefix_summary(prefix_summary)
     if working_set_items is not None:
         conv.working_set = WorkingSet()
         for item_text in working_set_items:
             conv.working_set.add_item(TextItem(text=item_text))
-    if task_list_items is not None:
-        conv.metadata.ems = EMSMetadata(
-            task_list=make_task_list_items(task_list_items)
-        )
     return conv
 
 
@@ -94,35 +98,24 @@ class TestDefaultSystemMessageBuilderInit:
         builder = DefaultSystemMessageBuilder()
         assert builder._include_prefix_summary is False
         assert builder._include_working_set is False
-        assert builder._include_task_list is False
 
     def test_include_prefix_summary(self):
         builder = DefaultSystemMessageBuilder(include_prefix_summary=True)
         assert builder._include_prefix_summary is True
         assert builder._include_working_set is False
-        assert builder._include_task_list is False
 
     def test_include_working_set(self):
         builder = DefaultSystemMessageBuilder(include_working_set=True)
         assert builder._include_prefix_summary is False
         assert builder._include_working_set is True
-        assert builder._include_task_list is False
-
-    def test_include_task_list(self):
-        builder = DefaultSystemMessageBuilder(include_task_list=True)
-        assert builder._include_prefix_summary is False
-        assert builder._include_working_set is False
-        assert builder._include_task_list is True
 
     def test_all_parameters(self):
         builder = DefaultSystemMessageBuilder(
             include_prefix_summary=True,
             include_working_set=True,
-            include_task_list=True,
         )
         assert builder._include_prefix_summary is True
         assert builder._include_working_set is True
-        assert builder._include_task_list is True
 
 
 # ---------------------------------------------------------------------------
@@ -289,15 +282,21 @@ class TestRenderSystemMessageWorkingSet:
 
 
 # ---------------------------------------------------------------------------
-# DefaultSystemMessageBuilder - task list
+# DefaultSystemMessageBuilder - subsystem metadata (task list via metadata)
 # ---------------------------------------------------------------------------
 
 
 class TestRenderSystemMessageTaskList:
-    def test_include_task_list_with_items(self):
-        builder = DefaultSystemMessageBuilder(include_task_list=True)
-        conv = make_conversation_with_task_list([("Task 1", False), ("Task 2", True)])
-        result = builder.render_system_message(conv, "You are helpful")
+    def test_task_list_metadata_with_items(self):
+        builder = DefaultSystemMessageBuilder()
+        conv = Conversation()
+        result = builder.render_system_message(
+            conv,
+            "You are helpful",
+            subsystem_metadata=[
+                make_task_list_metadata([("Task 1", False), ("Task 2", True)])
+            ],
+        )
         assert result is not None
         text = result.content[0].text
         assert "You are helpful" in text
@@ -306,59 +305,68 @@ class TestRenderSystemMessageTaskList:
         assert "Task 2" in text
         assert "</task-list>" in text
 
-    def test_include_task_list_without_task_list(self):
-        """If enabled but no task_list, should just return prompt."""
-        builder = DefaultSystemMessageBuilder(include_task_list=True)
+    def test_no_metadata_renders_prompt_only(self):
+        """Without subsystem metadata, nothing extra is rendered."""
+        builder = DefaultSystemMessageBuilder()
         conv = Conversation()
         result = builder.render_system_message(conv, "You are helpful")
         assert result is not None
         assert result.content[0].text == "You are helpful"
 
-    def test_include_task_list_empty(self):
-        """If enabled but task list is empty, should just return prompt."""
-        builder = DefaultSystemMessageBuilder(include_task_list=True)
+    def test_empty_metadata_list_renders_prompt_only(self):
+        builder = DefaultSystemMessageBuilder()
         conv = Conversation()
-        conv.metadata.ems = EMSMetadata()  # Empty task list
-        result = builder.render_system_message(conv, "You are helpful")
+        result = builder.render_system_message(
+            conv, "You are helpful", subsystem_metadata=[]
+        )
         assert result is not None
         assert result.content[0].text == "You are helpful"
 
-    def test_task_list_without_prompt(self):
-        """If enabled and has items but no prompt, should return just context."""
-        builder = DefaultSystemMessageBuilder(include_task_list=True)
-        conv = make_conversation_with_task_list([("Task 1", False)])
-        result = builder.render_system_message(conv, None)
+    def test_task_list_metadata_without_prompt(self):
+        """Metadata section renders even without a prompt."""
+        builder = DefaultSystemMessageBuilder()
+        conv = Conversation()
+        result = builder.render_system_message(
+            conv, None, subsystem_metadata=[make_task_list_metadata([("Task 1", False)])]
+        )
         assert result is not None
         text = result.content[0].text
         assert "<task-list>" in text
         assert "Task 1" in text
 
-    def test_task_list_disabled_ignores_items(self):
-        """If disabled, should ignore task list even if present."""
-        builder = DefaultSystemMessageBuilder(include_task_list=False)
-        conv = make_conversation_with_task_list([("Task 1", False)])
-        result = builder.render_system_message(conv, "You are helpful")
-        assert result is not None
-        assert result.content[0].text == "You are helpful"
-
-    def test_task_list_includes_metadata(self):
-        builder = DefaultSystemMessageBuilder(include_task_list=True)
-        conv = make_conversation_with_task_list([("Task 1", False)])
-        result = builder.render_system_message(conv, "prompt")
+    def test_task_list_includes_metadata_headers(self):
+        builder = DefaultSystemMessageBuilder()
+        conv = Conversation()
+        result = builder.render_system_message(
+            conv, "prompt", subsystem_metadata=[make_task_list_metadata([("Task 1", False)])]
+        )
         text = result.content[0].text
         assert "<reliability>imperfect</reliability>" in text
         assert "<source>self-maintained</source>" in text
         assert "<content>" in text
 
-    def test_task_list_renders_completion_status(self):
-        builder = DefaultSystemMessageBuilder(include_task_list=True)
-        conv = make_conversation_with_task_list(
-            [("Incomplete task", False), ("Complete task", True)]
+    def test_task_list_renders_payload_fields_as_xml(self):
+        builder = DefaultSystemMessageBuilder()
+        conv = Conversation()
+        result = builder.render_system_message(
+            conv,
+            "prompt",
+            subsystem_metadata=[
+                make_task_list_metadata(
+                    [("Incomplete task", False), ("Complete task", True)]
+                )
+            ],
         )
-        result = builder.render_system_message(conv, "prompt")
         text = result.content[0].text
-        assert "- [ ] Incomplete task" in text
-        assert "- [x] Complete task" in text
+        # raw payload serialization: fields become XML elements, lists indexed items
+        assert "<task-list>" in text
+        assert '<item index="0">' in text
+        assert "<description>Incomplete task</description>" in text
+        assert "<status>open</status>" in text
+        assert "<description>Complete task</description>" in text
+        assert "<status>finished</status>" in text
+        assert "<last-update>" in text
+        assert "<id>" in text
 
 
 # ---------------------------------------------------------------------------
@@ -372,14 +380,16 @@ class TestRenderSystemMessageCombined:
         builder = DefaultSystemMessageBuilder(
             include_prefix_summary=True,
             include_working_set=True,
-            include_task_list=True,
         )
         conv = make_full_conversation(
             prefix_summary="Previous context",
             working_set_items=["Working item"],
-            task_list_items=[("Task 1", False)],
         )
-        result = builder.render_system_message(conv, "You are helpful")
+        result = builder.render_system_message(
+            conv,
+            "You are helpful",
+            subsystem_metadata=[make_task_list_metadata([("Task 1", False)])],
+        )
         assert result is not None
         text = result.content[0].text
 
@@ -402,14 +412,16 @@ class TestRenderSystemMessageCombined:
         builder = DefaultSystemMessageBuilder(
             include_prefix_summary=True,
             include_working_set=True,
-            include_task_list=True,
         )
         conv = make_full_conversation(
             prefix_summary="Previous",
             working_set_items=["WS item"],
-            task_list_items=[("TL item", False)],
         )
-        result = builder.render_system_message(conv, "prompt")
+        result = builder.render_system_message(
+            conv,
+            "prompt",
+            subsystem_metadata=[make_task_list_metadata([("TL item", False)])],
+        )
         text = result.content[0].text
 
         # Order: working-set, task-list, previous-context
@@ -445,13 +457,20 @@ class TestRenderSystemMessageCombined:
         """Test context sections without a prompt."""
         builder = DefaultSystemMessageBuilder(
             include_working_set=True,
-            include_task_list=True,
         )
         conv = make_conversation_with_working_set(["WS item"])
-        conv.metadata.ems = EMSMetadata(
-            task_list=[TaskListItem(description="TL item", status="open")]
+        result = builder.render_system_message(
+            conv,
+            None,
+            subsystem_metadata=[
+                TaskListMetadata(
+                    title="task-list",
+                    source="self-maintained",
+                    trust_level="imperfect",
+                    task_list=[TaskListItem(description="TL item", status="open")],
+                )
+            ],
         )
-        result = builder.render_system_message(conv, None)
         assert result is not None
         text = result.content[0].text
         assert "<working-set>" in text
@@ -471,7 +490,6 @@ class TestDefaultSystemMessageBuilderEdgeCases:
         builder = DefaultSystemMessageBuilder(
             include_prefix_summary=True,
             include_working_set=True,
-            include_task_list=True,
         )
         conv = Conversation()
         result = builder.render_system_message(conv, None)
@@ -482,7 +500,6 @@ class TestDefaultSystemMessageBuilderEdgeCases:
         builder = DefaultSystemMessageBuilder(
             include_prefix_summary=True,
             include_working_set=True,
-            include_task_list=True,
         )
         conv = Conversation()
         result = builder.render_system_message(conv, "You are helpful")
@@ -839,19 +856,21 @@ class TestRenderSystemMessageActiveAvailabilityInvariant:
         builder = DefaultSystemMessageBuilder(
             include_prefix_summary=True,
             include_working_set=True,
-            include_task_list=True,
             include_skills=True,
             runtime=runtime,
         )
         conv = make_full_conversation(
             prefix_summary="Previous",
             working_set_items=["WS item"],
-            task_list_items=[("TL item", False)],
         )
         conv.available_skills = ["pdf"]
         conv.active_skills = ["pdf"]
 
-        result = builder.render_system_message(conv, "prompt")
+        result = builder.render_system_message(
+            conv,
+            "prompt",
+            subsystem_metadata=[make_task_list_metadata([("TL item", False)])],
+        )
 
         text = result.content[0].text
         ws_idx = text.index("<working-set>")
@@ -957,3 +976,126 @@ class TestRenderSystemMessageManagedDirectories:
 
         assert result is not None
         assert "<managed-directories>" in result.content[0].text
+
+
+# ---------------------------------------------------------------------------
+# DefaultSystemMessageBuilder - generic subsystem metadata sections
+# ---------------------------------------------------------------------------
+
+
+class OtherMetadata(SystemMessageMetadata):
+    note: str = ""
+    count: int = 0
+
+
+class TestRenderSystemMessageSubsystemMetadata:
+    def test_multiple_metadata_sections_render_in_order(self):
+        builder = DefaultSystemMessageBuilder()
+        conv = Conversation()
+        result = builder.render_system_message(
+            conv,
+            "prompt",
+            subsystem_metadata=[
+                make_task_list_metadata([("Task 1", False)]),
+                OtherMetadata(
+                    title="other", source="test", trust_level="trusted", note="hi", count=2
+                ),
+            ],
+        )
+        text = result.content[0].text
+        assert text.index("<task-list>") < text.index("<other>")
+        assert "<note>hi</note>" in text
+        assert "<count>2</count>" in text
+        assert "<reliability>trusted</reliability>" in text
+
+    def test_metadata_section_after_working_set_before_skills(self):
+        runtime = make_mock_runtime({"pdf": SKILL_PDF})
+        builder = DefaultSystemMessageBuilder(
+            include_working_set=True, include_skills=True, runtime=runtime
+        )
+        conv = make_conversation_with_working_set(["WS item"])
+        conv.available_skills = ["pdf"]
+        result = builder.render_system_message(
+            conv,
+            "prompt",
+            subsystem_metadata=[make_task_list_metadata([("T", False)])],
+        )
+        text = result.content[0].text
+        assert (
+            text.index("<working-set>")
+            < text.index("<task-list>")
+            < text.index("<available-skills>")
+        )
+
+    def test_payload_text_is_escaped(self):
+        builder = DefaultSystemMessageBuilder()
+        conv = Conversation()
+        result = builder.render_system_message(
+            conv,
+            "prompt",
+            subsystem_metadata=[
+                OtherMetadata(
+                    title="other",
+                    source="test",
+                    trust_level="trusted",
+                    note='a < b & "c"',
+                )
+            ],
+        )
+        text = result.content[0].text
+        assert "<note>a &lt; b &amp; \"c\"</note>" in text
+        assert "< b" not in text
+
+    def test_header_fields_are_escaped(self):
+        builder = DefaultSystemMessageBuilder()
+        conv = Conversation()
+        result = builder.render_system_message(
+            conv,
+            "prompt",
+            subsystem_metadata=[
+                OtherMetadata(
+                    title="other",
+                    source="a<b",
+                    trust_level="x&y",
+                    note="n",
+                )
+            ],
+        )
+        text = result.content[0].text
+        assert "<source>a&lt;b</source>" in text
+        assert "<reliability>x&amp;y</reliability>" in text
+
+    def test_title_is_sanitized_into_tag(self):
+        builder = DefaultSystemMessageBuilder()
+        conv = Conversation()
+        result = builder.render_system_message(
+            conv,
+            "prompt",
+            subsystem_metadata=[
+                OtherMetadata(
+                    title="My Custom Section!",
+                    source="test",
+                    trust_level="trusted",
+                    note="n",
+                )
+            ],
+        )
+        text = result.content[0].text
+        assert "<my-custom-section>" in text
+        assert "</my-custom-section>" in text
+
+    def test_none_metadata_default_renders_no_section(self):
+        builder = DefaultSystemMessageBuilder()
+        conv = Conversation()
+        result = builder.render_system_message(conv, "prompt")
+        assert result is not None
+        assert result.content[0].text == "prompt"
+
+    def test_metadata_only_no_prompt_returns_section(self):
+        builder = DefaultSystemMessageBuilder()
+        conv = Conversation()
+        result = builder.render_system_message(
+            conv, None, subsystem_metadata=[make_task_list_metadata([("T", False)])]
+        )
+        assert result is not None
+        assert "<task-list>" in result.content[0].text

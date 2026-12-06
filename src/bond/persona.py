@@ -15,7 +15,6 @@ from returns.result import Failure, Result, Success
 
 from bond.capabilities.generation import GenerationCapability
 from bond.capabilities.memory import MemoryCapability
-from bond.capabilities.summarization import SummarizationCapability
 from bond.capabilities.thought_condensation import ThoughtCondensationCapability
 from bond.capabilities.tts import TTSCapability
 from bond.subsystems.base import Subsystem
@@ -69,7 +68,6 @@ class Persona:
     name: str
     config: "PersonaConfig"
     generation: GenerationCapability
-    summarization: SummarizationCapability | None
     thought_condensation: ThoughtCondensationCapability | None
     tts: TTSCapability | None
     memory: MemoryCapability | None
@@ -138,7 +136,6 @@ class PersonaConfig(BaseModel):
     )
 
     generation: dict[str, Any]
-    summarization: dict[str, Any] | None = None
     thought_condensation: dict[str, Any] | None = None
     tts: dict[str, Any] | None = None
     voice_input: dict[str, Any] | None = None
@@ -279,11 +276,6 @@ class PersonaConfig(BaseModel):
         )
         if generation is None:
             raise RuntimeError("Provider does not support generation")
-        summarization = (
-            _get_provider(self.summarization, runtime)
-            .map(lambda x: x.summarization(self.summarization or {}, runtime))
-            .value_or(None)
-        )
         thought_condensation = (
             _get_provider(self.thought_condensation, runtime)
             .map(
@@ -308,7 +300,6 @@ class PersonaConfig(BaseModel):
             self.name,
             self,
             generation,
-            summarization,
             thought_condensation,
             tts,
             memory,

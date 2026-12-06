@@ -586,8 +586,10 @@ class BondRuntime:
         # Lazy import: ems.system pulls in conversation + providers, which must
         # not be loaded at runtime-module import time.
         from bond.subsystems.ems.system import Ems
+        from bond.subsystems.summarization.system import Summarization
 
-        self._subsystem_type_registry.register(Ems.type, Ems)
+        self._subsystem_type_registry.register("ems", Ems)
+        self._subsystem_type_registry.register("summarization", Summarization)
 
     def build_subsystems(self, configs: list[dict[str, Any]]) -> list[Subsystem]:
         """Instantiate subsystems from persona config blocks.

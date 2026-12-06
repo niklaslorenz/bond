@@ -55,8 +55,8 @@ class MistralGeneration(DefaultGenerationCapability):
         triggers: GenerationTriggers,
         callback: Callable[[CompletionChunk], None] | None,
         tools: list[Tool] | None,
-        model_options: dict[str, Any] | None = None,
         subsystem_metadata: list[SystemMessageMetadata] | None = None,
+        model_options: dict[str, Any] | None = None,
     ) -> Result[tuple[AssistantConversationMessage, UsageInfo], str]:
         # Get or generate the cache key
         cache_key = conversation.metadata.mistral_cache_key
@@ -75,6 +75,6 @@ class MistralGeneration(DefaultGenerationCapability):
             triggers,
             callback,
             tools,
+            subsystem_metadata,
             mistral_options,
-            subsystem_metadata=subsystem_metadata,
         )

@@ -8,6 +8,7 @@ from bond.capabilities.types import (
     ConversationRenderer,
     MessageListBuilder,
     SystemMessageBuilder,
+    SystemMessageMetadata,
 )
 from bond.conversation.conversation import Conversation
 from bond.conversation.types import (
@@ -586,6 +587,7 @@ class SimpleSystemMessageBuilder(SystemMessageBuilder):
         self,
         conversation: Conversation,
         prompt: str | None,
+        subsystem_metadata: list[SystemMessageMetadata] | None = None,
     ) -> SystemMessage | None:
         if prompt is None:
             return None

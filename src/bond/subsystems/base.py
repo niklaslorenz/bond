@@ -6,8 +6,15 @@ A subsystem (e.g. EMS with its task list) implements
 The agent loop collects these from all its subsystems on every generation and
 passes them to ``SystemMessageBuilder.render_system_message``.
 
-This module has no runtime bond imports (``Conversation`` is TYPE_CHECKING
-only) so it can be imported from anywhere without import cycles.
+Subsystems can also do actual work via the lifecycle hooks
+:meth:`Subsystem.on_turn_completed` and :meth:`Subsystem.on_episode_archived`,
+which the agent loop calls (via executor, in persona config order, with
+per-subsystem error isolation) after each turn / whenever an episode was
+archived (e.g. by summarization).
+
+This module has no runtime bond imports (``Conversation``/``Turn``/``Episode``
+are TYPE_CHECKING only) so it can be imported from anywhere without import
+cycles.
 """
 
 from __future__ import annotations
@@ -19,6 +26,7 @@ from bond.capabilities.types import SystemMessageMetadata
 
 if TYPE_CHECKING:
     from bond.conversation.conversation import Conversation
+    from bond.conversation.types import Episode, Turn
     from bond.runtime import BondRuntime
 
 
@@ -50,4 +58,25 @@ class Subsystem(ABC):
         conversation, or ``None`` when the subsystem has nothing to contribute
         (e.g. an empty task list) — ``None`` entries are filtered out by the
         agent loop."""
+        ...
+
+    def on_turn_completed(self, conversation: Conversation, turn: Turn) -> None:
+        """Lifecycle hook called after a turn was added to the conversation.
+
+        Runs in an executor, in persona config order, after every completed
+        agent turn; exceptions are caught and logged per subsystem so one
+        failing subsystem does not break the turn. Default: no-op.
+        """
+        ...
+
+    def on_episode_archived(
+        self, conversation: Conversation, episode: Episode
+    ) -> None:
+        """Lifecycle hook called when an episode was archived (e.g. its turns
+        were summarized and moved out of the active episode into
+        ``episode.summary``).
+
+        The agent loop detects archiving by diffing the episode list before
+        and after the turn. Default: no-op.
+        """
         ...

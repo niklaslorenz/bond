@@ -1,20 +1,14 @@
+import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, OrderedDict, Sequence
 
 from pydantic import BaseModel, Field
+from returns.result import Failure
 
+from bond.capabilities.instruct import InstructCapability
 from bond.capabilities.types import SystemMessageMetadata
 from bond.conversation.conversation import Conversation
-from bond.conversation.types import (
-    Message,
-    SystemMessage,
-    TextChunk,
-    Turn,
-    UserMessage,
-)
-from bond.endpoints.chat_completions import ChatCompletionsEndpoint
-from bond.providers.general.util import ToolCallLoop
-from bond.providers.general.util.markdown_renderer import MarkdownRenderer
+from bond.conversation.types import Turn
 from bond.subsystems.base import Subsystem
 from bond.subsystems.ems.task_list_item import TaskListItem, TaskStatus
 from bond.subsystems.ems.types import EMSMetadata
@@ -23,6 +17,8 @@ from bond.tools.toolbox import PythonToolset, Toolbox
 
 if TYPE_CHECKING:
     from bond.runtime import BondRuntime
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -139,16 +135,16 @@ class Ems(Subsystem):
 
     type: ClassVar[str] = "ems"
 
-    def __init__(self, options: EmsOptions, chat_completions: ChatCompletionsEndpoint):
+    def __init__(self, options: EmsOptions, instruct: InstructCapability):
         self._options = options
-        self._chat_completions = chat_completions
+        self._instruct = instruct
 
     @classmethod
     def from_config(cls, config: dict[str, Any], runtime: "BondRuntime") -> "Ems":
         """Build from a persona config block, e.g. ``{"type": "ems", "provider": "mistral", "extract_tasks": {...}}``.
 
-        ``provider`` names the provider whose chat-completions endpoint runs
-        the task-extraction loop (same lookup as persona ``generation``
+        ``provider`` names the provider whose instruct capability runs the
+        task-extraction tool loop (same lookup as persona ``generation``
         blocks). Options besides ``type``/``provider`` are validated as
         :class:`EmsOptions`.
         """
@@ -162,13 +158,13 @@ class Ems(Subsystem):
                 "provider used for task extraction"
             )
         provider = runtime.get_provider(provider_name)
-        chat_completions = provider.chat_completions()
-        if chat_completions is None:
+        instruct = provider.instruct(config, runtime)
+        if instruct is None:
             raise ValueError(
-                f"Provider '{provider_name}' does not support chat completions; "
+                f"Provider '{provider_name}' does not support instruct; "
                 "required by the EMS subsystem"
             )
-        return cls(options, chat_completions)
+        return cls(options, instruct)
 
     def get_system_message_metadata(
         self, conversation: Conversation
@@ -226,24 +222,18 @@ class Ems(Subsystem):
             name="task_list", tools=[create_task, update_task]
         )
         toolbox: Toolbox[TaskListContext] = Toolbox([task_list_toolset])
-        loop = ToolCallLoop(
-            toolbox,
-            self._chat_completions,
+        result = self._instruct.run(
+            turns,
+            self._options.extract_tasks.prompt,
+            model=self._options.extract_tasks.model,
+            model_options=self._options.extract_tasks.model_options,
+            tools=toolbox,
+            tool_context=context,
+            max_iterations=iterations,
+            max_retries=max_retries,
         )
-        renderer = MarkdownRenderer(condensed=True)
-        rendered_content = "\n".join([renderer.render_turn(turn) for turn in turns])
-        messages: list[Message] = [
-            UserMessage(content=[TextChunk(text=rendered_content)])
-        ]
-        loop.run(
-            self._options.extract_tasks.model,
-            self._options.extract_tasks.model_options,
-            messages,
-            SystemMessage(content=[TextChunk(text=self._options.extract_tasks.prompt)]),
-            context,
-            iterations,
-            max_retries,
-        )
+        if isinstance(result, Failure):
+            logger.warning(f"Task extraction failed: {result.failure()}")
         filtered_updates: OrderedDict[str, TaskListItem] = OrderedDict()
         for update in updates:
             filtered_updates[update.id] = update

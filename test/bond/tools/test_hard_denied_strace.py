@@ -33,7 +33,7 @@ from bond.tools.tool import ToolCallContext
 
 persona = Persona(
     name="c4", config=PersonaConfig(name="c4", generation={}), generation=None,
-    summarization=None, thought_condensation=None, tts=None, memory=None,
+    thought_condensation=None, tts=None, memory=None,
     toolsets=[], runtime=MagicMock(), managed_directories=[],
 )
 home = Path(os.environ["FAKE_HOME"])  # created by the parent, outside strace

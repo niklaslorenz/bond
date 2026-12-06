@@ -27,6 +27,7 @@ def runtime_env(tmp_path: Path):
         "_loaded_skills": runtime._loaded_skills,
         "_toolset_registry": runtime._toolset_registry,
         "_provider_type_registry": runtime._provider_type_registry,
+        "_subsystem_type_registry": runtime._subsystem_type_registry,
     }
     config_dir = tmp_path / "config"
     data_dir = tmp_path / "data"
@@ -46,6 +47,7 @@ def _reinit(runtime: BondRuntime, config_dir: Path, data_dir: Path, **kwargs):
     does not clear them itself)."""
     runtime._toolset_registry.clear()
     runtime._provider_type_registry.clear()
+    runtime._subsystem_type_registry.clear()
     return runtime.initialize_dynamic(
         config_dir=config_dir, data_dir=data_dir, enable_plugins=False, **kwargs
     )

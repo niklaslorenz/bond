@@ -29,7 +29,7 @@ class ToolCallLoop[T]:
         model: str,
         model_options: dict[str, Any],
         message_list: list[Message],
-        system_msg: SystemMessage,
+        system_msg: SystemMessage | None,
         tool_context: T,
         max_iterations: int,
         max_retries: int = 3,

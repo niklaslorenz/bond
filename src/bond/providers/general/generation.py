@@ -1,4 +1,4 @@
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
 from returns.result import Failure, Result, Success
@@ -16,7 +16,7 @@ from bond.conversation.types import (
 )
 from bond.endpoints.chat_completions import (
     ChatCompletionsEndpoint,
-    CompletionChunk,
+    ChatCompletionStreamCallback,
 )
 from bond.tools.tool import Tool
 from bond.util import resolve_prompts
@@ -56,10 +56,10 @@ class DefaultGenerationCapability:
         self,
         conversation: Conversation,
         triggers: GenerationTriggers,
-        callback: Callable[[CompletionChunk], None] | None,
+        callback: ChatCompletionStreamCallback | None,
         tools: list[Tool] | None,
-        model_options: dict[str, Any] | None = None,
         subsystem_metadata: list[SystemMessageMetadata] | None = None,
+        model_options: dict[str, Any] | None = None,
     ) -> Result[tuple[AssistantConversationMessage, UsageInfo], str]:
         can_stream = self._chat_completions.supports_streaming()
         should_stream = callback is not None

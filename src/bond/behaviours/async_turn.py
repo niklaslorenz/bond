@@ -16,6 +16,7 @@ from bond.endpoints.chat_completions import CompletionChunk
 from bond.observable import Observable
 from bond.persona import Persona
 from bond.runtime import BondRuntime
+from bond.subsystems.summarization.system import Summarization
 from bond.tools.tool import Tool, ToolCallContext
 
 logger = logging.getLogger(__name__)
@@ -82,7 +83,7 @@ class AsyncAgentTurn:
                 self._turn_status.value = "Summarizing"
                 condensed_thoughts = await self._condense_thoughts(conversation)
                 message.condensed_thoughts = condensed_thoughts
-                await self.summarize(conversation, False)
+                await self._fire_turn_completed_hooks(conversation, turn)
                 logger.debug("Finished Agent Turn")
                 return Success(turn)
             except asyncio.CancelledError:
@@ -163,15 +164,79 @@ class AsyncAgentTurn:
             )
             return Success((message, usage))
 
+    async def _fire_turn_completed_hooks(
+        self, conversation: Conversation, turn: Turn
+    ) -> None:
+        """Run ``on_turn_completed`` on every subsystem in persona config order,
+        then fire ``on_episode_archived`` for episodes that became finished.
+
+        Each subsystem runs in the executor and is isolated: a failing hook is
+        logged and does not affect the others. Archive detection uses an
+        episode-id snapshot diff, not hook return values.
+        """
+        archived_before = self._archived_episode_ids(conversation)
+        for subsystem in self._persona.subsystems:
+            try:
+                await self._loop.run_in_executor(
+                    None, subsystem.on_turn_completed, conversation, turn
+                )
+            except Exception as e:
+                logger.error(
+                    f"on_turn_completed failed for subsystem '{subsystem.type}': "
+                    f"({type(e)}): {e}"
+                )
+        await self._fire_episode_archived_hooks(conversation, archived_before)
+
+    async def _fire_episode_archived_hooks(
+        self, conversation: Conversation, archived_before: set[str]
+    ) -> None:
+        newly_archived = [
+            episode
+            for episode in conversation.episodes
+            if episode.is_finished and episode.episode_id not in archived_before
+        ]
+        for episode in newly_archived:
+            for subsystem in self._persona.subsystems:
+                try:
+                    await self._loop.run_in_executor(
+                        None, subsystem.on_episode_archived, conversation, episode
+                    )
+                except Exception as e:
+                    logger.error(
+                        f"on_episode_archived failed for subsystem '{subsystem.type}': "
+                        f"({type(e)}): {e}"
+                    )
+
+    @staticmethod
+    def _archived_episode_ids(conversation: Conversation) -> set[str]:
+        return {
+            episode.episode_id
+            for episode in conversation.episodes
+            if episode.is_finished
+        }
+
     async def summarize(
         self, conversation: Conversation, force: bool
     ) -> Result[int, str] | None:
-        summarize = self._persona.summarization
-        if summarize is None:
-            return
+        """Manually trigger episode summarization via the summarization
+        subsystem (the ``/summarize`` command path), then fire archive hooks
+        for any newly archived episodes."""
+        subsystem = next(
+            (
+                s
+                for s in self._persona.subsystems
+                if isinstance(s, Summarization)
+            ),
+            None,
+        )
+        if subsystem is None:
+            logger.warning("summarize() called but no summarization subsystem configured")
+            return None
+        archived_before = self._archived_episode_ids(conversation)
         result = await self._loop.run_in_executor(
-            None, summarize.summarize_episode, conversation, force
+            None, subsystem.summarize_episode, conversation, force
         )
         if isinstance(result, Failure):
-            logger.warning(f"Could not create summarization: {result.failure()}")
+            logger.warning(f"Summarization failed: {result.failure()}")
+        await self._fire_episode_archived_hooks(conversation, archived_before)
         return result

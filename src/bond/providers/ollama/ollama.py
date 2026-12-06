@@ -11,6 +11,7 @@ from bond.providers.general.generation import (
     DefaultGenerationCapability,
     DefaultGenerationOptions,
 )
+from bond.providers.general.instruct import DefaultInstructCapability
 from bond.providers.general.util import DefaultMessageListBuilder
 from bond.providers.general.util.default_system_message_builder import (
     DefaultSystemMessageBuilder,
@@ -104,13 +105,12 @@ class Ollama:
         # Not implemented
         return None
 
-    def summarization(
+    def instruct(
         self,
         config: dict[str, Any],
         runtime: "BondRuntime | None" = None,
-    ):
-        # Not implmented
-        return None
+    ) -> DefaultInstructCapability:
+        return DefaultInstructCapability(self.chat_completions())
 
     def thought_condensation(
         self,

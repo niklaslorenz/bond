@@ -28,7 +28,6 @@ def make_persona(
             active_skills=active_skills or [],
         ),
         generation=None,  # type: ignore[arg-type]
-        summarization=None,
         thought_condensation=None,
         tts=None,
         memory=None,
