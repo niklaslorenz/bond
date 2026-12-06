@@ -15,7 +15,6 @@ from returns.result import Failure, Result, Success
 
 from bond.capabilities.generation import GenerationCapability
 from bond.capabilities.memory import MemoryCapability
-from bond.capabilities.thought_condensation import ThoughtCondensationCapability
 from bond.capabilities.tts import TTSCapability
 from bond.subsystems.base import Subsystem
 from bond.tools.tool import ToolCallContext
@@ -68,7 +67,6 @@ class Persona:
     name: str
     config: "PersonaConfig"
     generation: GenerationCapability
-    thought_condensation: ThoughtCondensationCapability | None
     tts: TTSCapability | None
     memory: MemoryCapability | None
     toolsets: list[str]
@@ -136,7 +134,6 @@ class PersonaConfig(BaseModel):
     )
 
     generation: dict[str, Any]
-    thought_condensation: dict[str, Any] | None = None
     tts: dict[str, Any] | None = None
     voice_input: dict[str, Any] | None = None
     memory: dict[str, Any] | None = None
@@ -276,15 +273,6 @@ class PersonaConfig(BaseModel):
         )
         if generation is None:
             raise RuntimeError("Provider does not support generation")
-        thought_condensation = (
-            _get_provider(self.thought_condensation, runtime)
-            .map(
-                lambda x: x.thought_condensation(
-                    self.thought_condensation or {}, runtime
-                )
-            )
-            .value_or(None)
-        )
         tts = (
             _get_provider(self.tts, runtime)
             .map(lambda x: x.tts(self.tts or {}, runtime))
@@ -300,7 +288,6 @@ class PersonaConfig(BaseModel):
             self.name,
             self,
             generation,
-            thought_condensation,
             tts,
             memory,
             self.toolsets,

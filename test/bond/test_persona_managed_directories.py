@@ -22,7 +22,6 @@ def make_persona(managed_directories: list[ManagedDirectory]) -> Persona:
         name="p",
         config=PersonaConfig(name="p", generation={}),
         generation=None,  # type: ignore[arg-type]
-        thought_condensation=None,
         tts=None,
         memory=None,
         toolsets=[],

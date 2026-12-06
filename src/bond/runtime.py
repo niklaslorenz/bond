@@ -587,9 +587,11 @@ class BondRuntime:
         # not be loaded at runtime-module import time.
         from bond.subsystems.ems.system import Ems
         from bond.subsystems.summarization.system import Summarization
+        from bond.subsystems.thought_condensation.system import ThoughtCondensation
 
         self._subsystem_type_registry.register("ems", Ems)
         self._subsystem_type_registry.register("summarization", Summarization)
+        self._subsystem_type_registry.register("thought_condensation", ThoughtCondensation)
 
     def build_subsystems(self, configs: list[dict[str, Any]]) -> list[Subsystem]:
         """Instantiate subsystems from persona config blocks.

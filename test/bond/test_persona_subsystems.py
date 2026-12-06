@@ -13,6 +13,7 @@ from bond.runtime import BondRuntime, DynamicRuntimeEnvironment
 from bond.subsystems.base import Subsystem
 from bond.subsystems.ems.system import Ems
 from bond.subsystems.summarization.system import Summarization
+from bond.subsystems.thought_condensation.system import ThoughtCondensation
 
 
 @pytest.fixture
@@ -125,8 +126,10 @@ class TestBuiltinSubsystemRegistration:
         _reinit(runtime, config_dir, data_dir)
         assert runtime._subsystem_type_registry.get("ems") is Ems
         assert runtime._subsystem_type_registry.get("summarization") is Summarization
+        assert runtime._subsystem_type_registry.get("thought_condensation") is ThoughtCondensation
         assert "ems" in runtime.subsystem_type_registry().get_names()
         assert "summarization" in runtime.subsystem_type_registry().get_names()
+        assert "thought_condensation" in runtime.subsystem_type_registry().get_names()
 
 
 class TestInstantiateWiresSubsystems:

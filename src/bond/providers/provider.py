@@ -5,7 +5,6 @@ from pydantic import BaseModel
 from bond.capabilities.generation import GenerationCapability
 from bond.capabilities.instruct import InstructCapability
 from bond.capabilities.memory import MemoryCapability
-from bond.capabilities.thought_condensation import ThoughtCondensationCapability
 from bond.capabilities.tts import TTSCapability
 from bond.endpoints.chat_completions import (
     ChatCompletionsEndpoint,
@@ -42,9 +41,6 @@ class Provider[ConfigType: BaseModel](Protocol):
         config: dict[str, Any],
         runtime: "BondRuntime | None" = None,
     ) -> "InstructCapability | None": ...
-    def thought_condensation(
-        self, config: dict[str, Any], runtime: "BondRuntime | None" = None
-    ) -> ThoughtCondensationCapability | None: ...
     def tts(
         self, config: dict[str, Any], runtime: "BondRuntime | None" = None
     ) -> TTSCapability | None: ...

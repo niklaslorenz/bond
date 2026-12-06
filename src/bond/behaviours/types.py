@@ -10,10 +10,16 @@ from bond.conversation.types import ToolConversationMessage, UserConversationMes
 
 logger = logging.getLogger(__name__)
 
-TurnStatus = Literal["Receiving", "Summarizing", "Stopped"]
+TurnStatus = Literal["Receiving", "Post-processing", "Stopped"]
 
 LoopStatus = Literal[
-    "Waiting", "Idle", "Tool Call", "Receiving", "Paused", "Stopped", "Summarizing"
+    "Waiting",
+    "Idle",
+    "Tool Call",
+    "Receiving",
+    "Post-processing",
+    "Paused",
+    "Stopped",
 ]
 
 

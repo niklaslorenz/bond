@@ -156,7 +156,6 @@ class TestTreeAccess:
             name="p",
             config=PersonaConfig(name="p", generation={}),
             generation=None,  # type: ignore[arg-type]
-            thought_condensation=None,
             tts=None,
             memory=None,
             toolsets=[],
@@ -186,7 +185,6 @@ class TestTreeAccess:
             name="p",
             config=PersonaConfig(name="p", generation={}),
             generation=None,  # type: ignore[arg-type]
-            thought_condensation=None,
             tts=None,
             memory=None,
             toolsets=[],

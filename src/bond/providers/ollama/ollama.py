@@ -112,13 +112,6 @@ class Ollama:
     ) -> DefaultInstructCapability:
         return DefaultInstructCapability(self.chat_completions())
 
-    def thought_condensation(
-        self,
-        config: dict[str, Any],
-        runtime: "BondRuntime | None" = None,
-    ):
-        return None
-
     def memory(self, config: dict[str, Any], runtime: "BondRuntime | None" = None):
         # Not implemented
         return None

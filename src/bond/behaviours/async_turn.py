@@ -80,9 +80,7 @@ class AsyncAgentTurn:
                     usage=usage,
                 )
                 conversation.add_turn(turn)
-                self._turn_status.value = "Summarizing"
-                condensed_thoughts = await self._condense_thoughts(conversation)
-                message.condensed_thoughts = condensed_thoughts
+                self._turn_status.value = "Post-processing"
                 await self._fire_turn_completed_hooks(conversation, turn)
                 logger.debug("Finished Agent Turn")
                 return Success(turn)
@@ -109,16 +107,6 @@ class AsyncAgentTurn:
                     self._loop.run_in_executor(None, audio.unwrap().play)
                 else:
                     logger.error(audio.failure())
-
-    async def _condense_thoughts(self, conversation: Conversation) -> str | None:
-        thought_condensation = self._persona.thought_condensation
-        if thought_condensation is None:
-            return None
-        result = thought_condensation.condense_thoughts(conversation, False)
-        if isinstance(result, Failure):
-            logger.error(f"Could not condense thoughts: {result.failure()}")
-            return None
-        return result.unwrap()
 
     async def _prompt_response(
         self,

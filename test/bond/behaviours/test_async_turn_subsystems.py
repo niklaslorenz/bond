@@ -73,7 +73,6 @@ def make_persona(subsystems: list[Subsystem]) -> Persona:
         name="p",
         config=MagicMock(),
         generation=generation,
-        thought_condensation=None,
         tts=None,
         memory=None,
         toolsets=[],

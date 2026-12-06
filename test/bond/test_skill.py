@@ -251,7 +251,6 @@ class TestEffectiveAvailableSkills:
             name="p",
             config=_persona_config(["x"]),
         generation=None,  # type: ignore[arg-type]
-        thought_condensation=None,
         tts=None,
         memory=None,
         toolsets=[],
@@ -306,7 +305,6 @@ class TestEffectiveActiveSkills:
                 name="p", generation={}, available_skills=["x"], active_skills=["x"]
             ),
             generation=None,  # type: ignore[arg-type]
-            thought_condensation=None,
             tts=None,
             memory=None,
             toolsets=[],
@@ -403,7 +401,6 @@ class TestEffectiveAvailableSkillsUseLocalSkills:
             name="p",
             config=config,
             generation=None,  # type: ignore[arg-type]
-            thought_condensation=None,
             tts=None,
             memory=None,
             toolsets=[],

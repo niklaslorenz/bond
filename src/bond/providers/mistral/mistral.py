@@ -4,11 +4,7 @@ from typing import TYPE_CHECKING, Any, Type
 from bond.providers.general.generation import (
     DefaultGenerationOptions,
 )
-from bond.providers.general.instruct import DefaultInstructCapability
 from bond.providers.general.memory import DefaultMemoryCapability, DefaultMemoryOptions
-from bond.providers.general.thought_condensation import (
-    DefaultThoughtCondensationOptions,
-)
 from bond.providers.general.tts import DefaultTTSCapability, DefaultTTSOptions
 from bond.providers.general.util.default_system_message_builder import (
     DefaultSystemMessageBuilder,
@@ -17,8 +13,8 @@ from bond.providers.mistral.chat_completions import MistralChatCompletions
 from bond.providers.mistral.config import MistralConfig
 from bond.providers.mistral.embeddings import MistralEmbeddings
 from bond.providers.mistral.generation import MistralGeneration
+from bond.providers.mistral.instruct import MistralInstructCapability
 from bond.providers.mistral.models import MistralModels
-from bond.providers.mistral.thought_condensation import MistralThoughtCondensation
 from bond.providers.mistral.tts import MistralTTS
 from bond.providers.mistral.util.message_list_builder import MistralMessageListBuilder
 from bond.providers.mistral.voices import MistralVoices
@@ -55,10 +51,10 @@ class Mistral:
         self,
         config: dict[str, Any],
         runtime: "BondRuntime | None" = None,
-    ) -> DefaultInstructCapability:
-        # Default markdown composer; a Mistral-native composer can be injected
-        # here later if the endpoint needs a different input format.
-        return DefaultInstructCapability(self.chat_completions())
+    ) -> MistralInstructCapability:
+        # Default markdown composer; injects a uuid4 prompt_cache_key into
+        # model_options when the caller didn't provide one.
+        return MistralInstructCapability(self.chat_completions())
 
     def generation(
         self,
@@ -83,15 +79,6 @@ class Mistral:
                 include_framework_messages=self.config.enable_framework_messages,
                 mock_starting_assistant_message=True,
             ),
-        )
-
-    def thought_condensation(
-        self, config: dict[str, Any], runtime: "BondRuntime | None" = None
-    ):
-        options = DefaultThoughtCondensationOptions.model_validate(config)
-        options.resolve(runtime)
-        return MistralThoughtCondensation(
-            options, self._chat_completions, str(hash(options.prompt))
         )
 
     def tts(

@@ -27,7 +27,6 @@ def make_persona(sandbox: Path, archive: Path | None = None) -> Persona:
         name="p",
         config=PersonaConfig(name="p", generation={}),
         generation=None,  # type: ignore[arg-type]
-        thought_condensation=None,
         tts=None,
         memory=None,
         toolsets=[],
