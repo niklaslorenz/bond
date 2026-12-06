@@ -24,6 +24,7 @@ from bond.capabilities.instruct import InstructResult
 from bond.conversation.types import (
     AssistantMessage,
     Message,
+    SystemMessage,
     TextChunk,
     Turn,
     UserMessage,
@@ -57,6 +58,19 @@ def markdown_composer(
     return message_list
 
 
+def system_instruction_markdown_composer(
+    turns: Sequence[Turn], instruction: str, context: str | None
+) -> list[Message]:
+    renderer = MarkdownRenderer(condensed=True)
+    message_list: list[Message] = []
+    if context is not None:
+        instruction += f"\n\n# Additional Context:\n{context}"
+    message_list.append(SystemMessage.with_content(instruction))
+    rendered = "\n".join(renderer.render_turn(turn) for turn in turns)
+    message_list.append(UserMessage.with_content(rendered))
+    return message_list
+
+
 def _extract_text(message: AssistantMessage) -> str:
     if message.content is None:
         return ""
@@ -71,7 +85,8 @@ class DefaultInstructCapability:
     Args:
         chat_completions: The endpoint used for the completion(s).
         composer: Translates ``(turns, instruction, context)`` into the starting
-            message list. Defaults to :func:`markdown_composer`. The returned
+            message list. Defaults to :func:`system_instruction_markdown_composer`
+            (instruction as a system message). The returned
             list is mutated by the tool loop (KV-cache friendly append pattern),
             so composers must return a fresh list.
     """
@@ -82,7 +97,7 @@ class DefaultInstructCapability:
         composer: InstructComposer | None = None,
     ):
         self._chat_completions = chat_completions
-        self._composer = composer or markdown_composer
+        self._composer = composer or system_instruction_markdown_composer
 
     def run[T](
         self,

@@ -82,10 +82,26 @@ class UserMessage(BaseModel):
     def create(cls, msg: str) -> "UserMessage":
         return UserMessage(content=[TextChunk(text=msg)])
 
+    @classmethod
+    def with_content(cls, text: str, thinking: str | None = None):
+        content = []
+        if thinking is not None:
+            content.append(ThinkChunk(thinking=[TextChunk(text=thinking)]))
+        content.append(TextChunk(text=text))
+        return cls(content=content)
+
 
 class SystemMessage(BaseModel):
     role: Literal["system"] = "system"
     content: list[SystemMessageChunk]
+
+    @classmethod
+    def with_content(cls, text: str, thinking: str | None = None):
+        content = []
+        if thinking is not None:
+            content.append(ThinkChunk(thinking=[TextChunk(text=thinking)]))
+        content.append(TextChunk(text=text))
+        return cls(content=content)
 
     @field_validator("content", mode="before")
     def content_string_to_list(cls, val):

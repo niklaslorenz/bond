@@ -21,6 +21,7 @@ from bond.endpoints.chat_completions import CompletionChoice, CompletionResponse
 from bond.providers.general.instruct import (
     DefaultInstructCapability,
     markdown_composer,
+    system_instruction_markdown_composer,
 )
 from bond.tools.tool import FunctionParameter, tool
 from bond.tools.toolbox import PythonToolset, Toolbox
@@ -150,13 +151,21 @@ def user_texts(call: dict) -> list[str]:
     ]
 
 
+def system_texts(call: dict) -> list[str]:
+    return [
+        "".join(c.text for c in m.content or [] if isinstance(c, TextChunk))
+        for m in call["messages"]
+        if isinstance(m, SystemMessage)
+    ]
+
+
 # ---------------------------------------------------------------------------
 # Composer
 # ---------------------------------------------------------------------------
 
 
 class TestComposer:
-    def test_default_composer_builds_context_turns_instruction(self):
+    def test_markdown_composer_builds_context_turns_instruction(self):
         messages = markdown_composer([make_turn("hello world")], "do it", "prev ctx")
         assert len(messages) == 3
         texts = user_texts({"messages": messages})
@@ -164,9 +173,32 @@ class TestComposer:
         assert "hello world" in texts[1]
         assert texts[2] == "do it"
 
-    def test_default_composer_omits_empty_context(self):
+    def test_markdown_composer_omits_empty_context(self):
         messages = markdown_composer([make_turn()], "do it", None)
         assert len(messages) == 2
+
+    def test_system_instruction_composer_puts_instruction_in_system_message(self):
+        messages = system_instruction_markdown_composer(
+            [make_turn("hello world")], "do it", "prev ctx"
+        )
+        assert len(messages) == 2
+        assert isinstance(messages[0], SystemMessage)
+        assert "do it" in system_texts({"messages": messages})[0]
+        # context is folded into the system instruction, not a separate message
+        assert "prev ctx" in system_texts({"messages": messages})[0]
+        texts = user_texts({"messages": messages})
+        assert len(texts) == 1
+        assert "hello world" in texts[0]
+
+    def test_system_instruction_composer_omits_empty_context(self):
+        messages = system_instruction_markdown_composer([make_turn()], "do it", None)
+        assert system_texts({"messages": messages}) == ["do it"]
+
+    def test_default_composer_is_system_instruction(self):
+        cap = DefaultInstructCapability(MockChatCompletionsEndpoint())
+        messages = cap._composer([make_turn("hello world")], "do it", "prev ctx")
+        assert isinstance(messages[0], SystemMessage)
+        assert "do it" in system_texts({"messages": messages})[0]
 
     def test_custom_composer_is_used_one_shot(self):
         endpoint = MockChatCompletionsEndpoint()
@@ -221,7 +253,7 @@ class TestOneShot:
         assert isinstance(res.messages[0], AssistantMessage)
         assert res.tool_calls == []
 
-    def test_messages_contain_rendered_turns_and_instruction(self):
+    def test_messages_contain_rendered_turns_and_system_instruction(self):
         endpoint = MockChatCompletionsEndpoint()
         cap = DefaultInstructCapability(endpoint)
         cap.run([make_turn("hello world")], "Summarize this", model="m")
@@ -229,13 +261,17 @@ class TestOneShot:
         assert call["tools"] == []
         texts = user_texts(call)
         assert any("hello world" in t for t in texts)
-        assert "Summarize this" in texts
+        # default composer: instruction goes in as a system message
+        assert system_texts(call) == ["Summarize this"]
 
-    def test_context_is_prepended_when_given(self):
+    def test_context_is_appended_to_system_instruction_when_given(self):
         endpoint = MockChatCompletionsEndpoint()
         cap = DefaultInstructCapability(endpoint)
         cap.run([make_turn()], "Summarize", model="m", context="previous summary")
-        assert user_texts(endpoint.calls[0])[0] == "previous summary"
+        systems = system_texts(endpoint.calls[0])
+        assert len(systems) == 1
+        assert "Summarize" in systems[0]
+        assert "previous summary" in systems[0]
 
     def test_model_options_and_retries_forwarded(self):
         endpoint = MockChatCompletionsEndpoint()
