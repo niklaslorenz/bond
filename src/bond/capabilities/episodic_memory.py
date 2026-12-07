@@ -1,3 +1,0 @@
-class EpisodicMemoryCapability:
-
-    pass

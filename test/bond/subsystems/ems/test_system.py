@@ -22,6 +22,7 @@ from bond.subsystems.ems.system import (
     Ems,
     EmsOptions,
     EmsSystemMessageMetadata,
+    TaskUpdatesMetadata,
     resolve_turn_ids,
 )
 from bond.subsystems.ems.task_list_item import TaskListItem
@@ -47,8 +48,6 @@ def make_turn(text: str = "hi", turn_id: str | None = None) -> Turn:
 
 EXTRACT_EVENTS_OPTS = {
     "prompt": "p",
-    "model": "m",
-    "model_options": {},
     "iterations": 1,
 }
 
@@ -58,14 +57,10 @@ def make_ems_options() -> EmsOptions:
         {
             "extract_tasks": {
                 "prompt": "extract tasks",
-                "model": "test-model",
-                "model_options": {},
                 "iterations": 1,
             },
             "extract_events": {
                 "prompt": "extract events",
-                "model": "test-model",
-                "model_options": {},
                 "iterations": 1,
             },
         }
@@ -187,8 +182,6 @@ class TestEmsFromConfig:
                 "instruct": {"provider": "test-provider"},
                 "extract_tasks": {
                     "prompt": "p",
-                    "model": "m",
-                    "model_options": {},
                     "iterations": 2,
                 },
                 "extract_events": EXTRACT_EVENTS_OPTS,
@@ -213,8 +206,6 @@ class TestEmsFromConfig:
                 "instruct": {"provider": "test-provider", "include_turn_ids": True},
                 "extract_tasks": {
                     "prompt": "p",
-                    "model": "m",
-                    "model_options": {},
                     "iterations": 2,
                 },
                 "extract_events": EXTRACT_EVENTS_OPTS,
@@ -231,8 +222,6 @@ class TestEmsFromConfig:
                     "type": "ems",
                     "extract_tasks": {
                         "prompt": "p",
-                        "model": "m",
-                        "model_options": {},
                         "iterations": 1,
                     },
                     "extract_events": EXTRACT_EVENTS_OPTS,
@@ -251,8 +240,6 @@ class TestEmsFromConfig:
                     "instruct": {"provider": "nope"},
                     "extract_tasks": {
                         "prompt": "p",
-                        "model": "m",
-                        "model_options": {},
                         "iterations": 1,
                     },
                     "extract_events": EXTRACT_EVENTS_OPTS,
@@ -272,8 +259,6 @@ class TestEmsFromConfig:
                     "instruct": {"provider": "text-only"},
                     "extract_tasks": {
                         "prompt": "p",
-                        "model": "m",
-                        "model_options": {},
                         "iterations": 1,
                     },
                     "extract_events": EXTRACT_EVENTS_OPTS,
@@ -298,8 +283,6 @@ class TestEmsFromConfig:
                 "instruct": {"provider": "test-provider"},
                 "extract_tasks": {
                     "prompt": "prefix {PROMPT:mistral-small/extract_tasks} suffix",
-                    "model": "m",
-                    "model_options": {},
                     "iterations": 1,
                 },
                 "extract_events": EXTRACT_EVENTS_OPTS,
@@ -337,8 +320,6 @@ class TestExtractTasks:
         call = instruct.run.call_args
         assert call.args[0] == turns
         assert call.args[1] == "extract tasks"
-        assert call.kwargs["model"] == "test-model"
-        assert call.kwargs["model_options"] == {}
         assert call.kwargs["tools"] is not None
         assert call.kwargs["tool_context"] is not None
         assert call.kwargs["max_iterations"] == 5
@@ -385,9 +366,11 @@ class TestExtractTasks:
         ems.extract_tasks([make_turn()], ems_meta)
 
         context = instruct.run.call_args.kwargs["context"]
-        assert context is not None
-        assert "existing" in context
-        assert "task-list" in context
+        assert context is not None and len(context) == 1
+        block = context[0]
+        assert isinstance(block, EmsSystemMessageMetadata)
+        assert block.title == "task-list"
+        assert block.task_list[0].description == "existing"
 
     def test_returns_all_updates_in_call_order(self):
         def run_toolbox(turns, instruction, **kwargs):
@@ -584,7 +567,11 @@ class TestExtractEvents:
         assert call.args[1] == "extract events"
         assert call.kwargs["max_iterations"] == 4
         context = call.kwargs["context"]
-        assert context is not None and "did x" in context and "task-updates" in context
+        assert context is not None and len(context) == 1
+        block = context[0]
+        assert isinstance(block, TaskUpdatesMetadata)
+        assert block.title == "task-updates"
+        assert block.task_updates[0].description == "did x"
 
     def test_collects_events_and_appends_to_meta(self):
         def run_toolbox(turns, instruction, **kwargs):

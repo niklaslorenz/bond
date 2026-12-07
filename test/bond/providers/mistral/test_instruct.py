@@ -1,4 +1,4 @@
-"""Tests for bond.providers.mistral.instruct (MistralInstructCapability)."""
+"""Tests for bond.providers.mistral.instruct (MistralInstruct)."""
 
 from unittest.mock import MagicMock
 from uuid import UUID
@@ -9,7 +9,6 @@ from bond.conversation.types import (
     AssistantConversationMessage,
     AssistantMessage,
     TextChunk,
-    ToolCall,
     Turn,
     UsageInfo,
     UserConversationMessage,
@@ -18,7 +17,7 @@ from bond.conversation.types import (
 from bond.endpoints.chat_completions import CompletionChoice, CompletionResponse
 from bond.providers.mistral.config import MistralConfig
 from bond.providers.mistral.instruct import (
-    MistralInstructCapability,
+    MistralInstruct,
     MistralInstructOptions,
 )
 from bond.providers.mistral.mistral import Mistral
@@ -39,47 +38,54 @@ def make_response(text: str = "ok") -> CompletionResponse:
     )
 
 
-def make_capability(**kwargs) -> tuple[MistralInstructCapability, MagicMock]:
+def make_capability(**option_kwargs) -> tuple[MistralInstruct, MagicMock]:
     endpoint = MagicMock()
     endpoint.chat_completion.return_value = make_response()
-    return MistralInstructCapability(endpoint, **kwargs), endpoint
+    options = MistralInstructOptions(model="test-model", **option_kwargs)
+    return MistralInstruct(endpoint, options), endpoint
 
 
 def sent_options(endpoint: MagicMock, call_index: int = -1) -> dict:
-    # chat_completion(model, messages, tools, system, model_options, ...)
+    # chat_completion(model, messages, tools, system_message, model_options, ...)
     return endpoint.chat_completion.call_args_list[call_index].args[4]
 
 
 class TestPromptCacheKey:
     def test_defaults_to_uuid4_when_not_provided(self):
         cap, endpoint = make_capability()
-        result = cap.run([], "do", model="m")
+        result = cap.run([], "do")
         assert isinstance(result, Success)
         key = sent_options(endpoint)["prompt_cache_key"]
         assert UUID(key).version == 4  # valid uuid4
 
     def test_cache_key_stable_across_calls(self):
         cap, endpoint = make_capability()
-        cap.run([], "do", model="m")
-        cap.run([], "do", model="m")
-        assert sent_options(endpoint, 0)["prompt_cache_key"] == sent_options(endpoint, 1)[
-            "prompt_cache_key"
-        ]
+        cap.run([], "do")
+        cap.run([], "do")
+        assert sent_options(endpoint, 0)["prompt_cache_key"] == sent_options(
+            endpoint, 1
+        )["prompt_cache_key"]
 
     def test_explicit_model_options_cache_key_preserved(self):
-        cap, endpoint = make_capability()
-        cap.run([], "do", model="m", model_options={"prompt_cache_key": "my-key"})
+        cap, endpoint = make_capability(
+            model_options={"prompt_cache_key": "my-key"}
+        )
+        cap.run([], "do")
         assert sent_options(endpoint)["prompt_cache_key"] == "my-key"
-
-    def test_explicit_cache_key_used(self):
-        cap, endpoint = make_capability(cache_key="fixed-key")
-        cap.run([], "do", model="m")
-        assert sent_options(endpoint)["prompt_cache_key"] == "fixed-key"
 
     def test_instances_get_different_default_keys(self):
         cap1, _ = make_capability()
         cap2, _ = make_capability()
-        assert cap1._cache_key != cap2._cache_key
+        key1 = cap1._options.model_options["prompt_cache_key"]
+        key2 = cap2._options.model_options["prompt_cache_key"]
+        assert key1 != key2
+
+    def test_caller_options_object_is_not_mutated(self):
+        endpoint = MagicMock()
+        endpoint.chat_completion.return_value = make_response()
+        options = MistralInstructOptions(model="test-model")
+        MistralInstruct(endpoint, options)
+        assert "prompt_cache_key" not in options.model_options
 
 
 def make_turn(text: str = "hello") -> Turn:
@@ -94,29 +100,59 @@ def make_turn(text: str = "hello") -> Turn:
     )
 
 
-def rendered_user_text(cap: MistralInstructCapability, turn: Turn) -> str:
-    messages = cap._composer([turn], "do it", None)
-    user_messages = [m for m in messages if isinstance(m, UserMessage)]
-    return "".join(c.text for c in user_messages[0].content or [] if isinstance(c, TextChunk))
+def rendered_turn_text(cap: MistralInstruct, turn: Turn) -> str:
+    return cap._turn_renderer.render_turn(turn)
 
 
 class TestInstructOptions:
+    def test_model_is_required(self):
+        import pytest
+        from pydantic import ValidationError
+
+        with pytest.raises(ValidationError):
+            MistralInstructOptions.model_validate({})
+
     def test_include_turn_ids_defaults_to_false(self):
-        assert MistralInstructOptions.model_validate({}).include_turn_ids is False
+        assert (
+            MistralInstructOptions.model_validate({"model": "m"}).include_turn_ids
+            is False
+        )
 
     def test_extra_config_keys_are_ignored(self):
         options = MistralInstructOptions.model_validate(
-            {"type": "ems", "provider": "mistral", "extract_tasks": {"model": "m"}}
+            {"model": "m", "type": "ems", "provider": "mistral", "extract_tasks": {}}
         )
         assert options.include_turn_ids is False
 
-    def test_instruct_builds_composer_with_turn_ids(self):
+    def test_instruct_builds_renderer_with_turn_ids(self):
         provider = Mistral(MistralConfig(api_key="test-key"))
-        cap = provider.instruct({"include_turn_ids": True})
+        cap = provider.instruct({"model": "m", "include_turn_ids": True})
         turn = make_turn()
-        assert f"## Turn: {turn.turn_id}\n" in rendered_user_text(cap, turn)
+        assert f"## Turn: {turn.turn_id}\n" in rendered_turn_text(cap, turn)
 
-    def test_instruct_default_composer_has_no_turn_ids(self):
+    def test_instruct_default_renderer_has_no_turn_ids(self):
         provider = Mistral(MistralConfig(api_key="test-key"))
-        cap = provider.instruct({})
-        assert "## Turn:" not in rendered_user_text(cap, make_turn())
+        cap = provider.instruct({"model": "m"})
+        assert "## Turn:" not in rendered_turn_text(cap, make_turn())
+
+
+class TestRun:
+    def test_instruction_goes_into_separate_system_message(self):
+        cap, endpoint = make_capability()
+        result = cap.run([make_turn("hello world")], "Summarize this")
+        assert isinstance(result, Success)
+        call = endpoint.chat_completion.call_args_list[0]
+        messages = call.args[1]
+        system_message = call.args[3]
+        # turns render into the single user message
+        assert len(messages) == 1
+        assert isinstance(messages[0], UserMessage)
+        user_text = "".join(
+            c.text for c in messages[0].content or [] if isinstance(c, TextChunk)
+        )
+        assert "hello world" in user_text
+        # instruction is the separately passed system message
+        system_text = "".join(
+            c.text for c in system_message.content or [] if isinstance(c, TextChunk)
+        )
+        assert system_text == "Summarize this"

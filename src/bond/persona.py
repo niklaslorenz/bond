@@ -120,18 +120,10 @@ class Persona:
         return None
 
 
-class ConversationFeatures(BaseModel):
-    task_list: bool = False
-    working_set: bool = False
-
-
 class PersonaConfig(BaseModel):
     type: ClassVar[str] = "default"
 
     name: str
-    conversation_features: ConversationFeatures = Field(
-        default_factory=ConversationFeatures
-    )
 
     generation: dict[str, Any]
     tts: dict[str, Any] | None = None

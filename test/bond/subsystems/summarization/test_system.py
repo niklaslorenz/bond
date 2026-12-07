@@ -7,6 +7,7 @@ import pytest
 from returns.result import Failure, Success
 
 from bond.capabilities.instruct import InstructResult
+from bond.capabilities.types import TextMetadata
 from bond.conversation.conversation import Conversation
 from bond.conversation.types import (
     AssistantConversationMessage,
@@ -46,8 +47,6 @@ def make_options(**overrides) -> SummarizationOptions:
         "token_threshold": 50,
         "keep_turns": 1,
         "min_summarized_turns": 1,
-        "model": "test-model",
-        "model_options": {"temperature": 0.0},
         "prompt": "Summarize the turns.",
     }
     data.update(overrides)
@@ -157,8 +156,6 @@ class TestSummarizeEpisode:
         assert len(instruct.calls) == 1
         call = instruct.calls[0]
         assert len(call["turns"]) == 3
-        assert call["model"] == "test-model"
-        assert call["model_options"] == {"temperature": 0.0}
         assert call["context"] is None  # no prefix summary yet
         assert call["instruction"] == "Summarize the turns."
 
@@ -210,7 +207,12 @@ class TestSummarizeEpisode:
         conv = make_conversation(3, tokens=999)
         conv.last_episode.prefix_summary = "older summary"
         make_subsystem(instruct).summarize_episode(conv, force=True)
-        assert instruct.calls[0]["context"] == "older summary"
+        context = instruct.calls[0]["context"]
+        assert context is not None and len(context) == 1
+        block = context[0]
+        assert isinstance(block, TextMetadata)
+        assert block.title == "previous-context"
+        assert block.text == "older summary"
 
     def test_working_set_updated_on_success(self):
         instruct = MockInstruct()

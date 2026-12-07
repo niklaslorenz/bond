@@ -16,11 +16,12 @@ A single generic ``run`` unifies both result shapes:
   into ``tool_context`` (e.g. EMS task extraction).
 """
 
-from typing import Any, Protocol, Sequence
+from typing import Protocol, Sequence
 
 from pydantic import BaseModel
 from returns.result import Result
 
+from bond.capabilities.types import SystemMessageMetadata
 from bond.conversation.types import Message, ToolCall, ToolMessage, Turn
 from bond.tools.toolbox import Toolbox
 
@@ -46,25 +47,21 @@ class InstructCapability(Protocol):
         turns: Sequence[Turn],
         instruction: str,
         *,
-        model: str,
-        model_options: dict[str, Any] | None = None,
-        context: str | None = None,
+        context: Sequence[SystemMessageMetadata] | None = None,
         tools: Toolbox[T] | None = None,
         tool_context: T | None = None,
         max_iterations: int = 1,
         max_retries: int = 3,
     ) -> Result[InstructResult, str]:
-        """Run *instruction* over *turns*.
+        """
+        Run *instruction* over *turns*.
 
         Args:
             turns: The turns to process. The implementation decides how to
                 render them for its endpoint.
             instruction: What to do with the turns (e.g. "Summarize these
                 turns ...").
-            model: Model name for the endpoint call(s).
-            model_options: Provider-specific options passed through.
-            context: Additional context for the instruction, e.g. the previous
-                episode summary so summaries can roll forward.
+            context: Additional structured context blocks for the instruction
             tools: Toolbox the model may call in a loop. ``None`` means
                 one-shot (no tools are offered to the model).
             tool_context: Mutable context object passed to every tool call.

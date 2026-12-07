@@ -1,6 +1,6 @@
 """Mistral-specific generation capability with prompt caching support."""
 
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 from uuid import uuid4
 
 from returns.result import Result
@@ -55,7 +55,7 @@ class MistralGeneration(DefaultGenerationCapability):
         triggers: GenerationTriggers,
         callback: Callable[[CompletionChunk], None] | None,
         tools: list[Tool] | None,
-        subsystem_metadata: list[SystemMessageMetadata] | None = None,
+        metadata: Sequence[SystemMessageMetadata] | None = None,
         model_options: dict[str, Any] | None = None,
     ) -> Result[tuple[AssistantConversationMessage, UsageInfo], str]:
         # Get or generate the cache key
@@ -75,6 +75,6 @@ class MistralGeneration(DefaultGenerationCapability):
             triggers,
             callback,
             tools,
-            subsystem_metadata,
+            metadata,
             mistral_options,
         )

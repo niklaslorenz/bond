@@ -69,9 +69,16 @@ class FakeSubsystem(Subsystem):
 def make_persona(subsystems: list[Subsystem]) -> Persona:
     generation = MagicMock()
     generation.generate.return_value = Success((MagicMock(), MagicMock()))
+    config = MagicMock()
+    # keep extract_conversation_metadata from emitting feature blocks, so the
+    # forwarded metadata list is exactly the subsystem blocks
+    config.available_skills = []
+    config.active_skills = []
+    config.use_local_skills = False
+    config.managed_directories = []
     return Persona(
         name="p",
-        config=MagicMock(),
+        config=config,
         generation=generation,
         tts=None,
         memory=None,
@@ -119,7 +126,7 @@ class TestPromptResponseSubsystemMetadata:
         assert isinstance(args[1], GenerationTriggers)
         assert args[2] is None  # no stream callback
         assert args[3] is None  # no tools
-        assert args[4] == [md1, md2]  # subsystem_metadata, 5th positional
+        assert args[4] == [md1, md2]  # assembled metadata list, 5th positional
         assert kwargs == {}
 
     def test_none_metadata_filtered_out(self):

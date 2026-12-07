@@ -7,6 +7,7 @@ import pytest
 from returns.result import Failure, Success
 
 from bond.capabilities.instruct import InstructResult
+from bond.capabilities.types import TextMetadata
 from bond.conversation.conversation import Conversation
 from bond.conversation.types import (
     AssistantConversationMessage,
@@ -51,8 +52,6 @@ def make_conversation(turn: Turn | None = None) -> Conversation:
 def make_options(**overrides) -> ThoughtCondensationOptions:
     data: dict[str, Any] = {
         "token_threshold": 50,
-        "model": "test-model",
-        "model_options": {"temperature": 0.0},
         "prompt": "Condense the thoughts.",
     }
     data.update(overrides)
@@ -173,9 +172,12 @@ class TestCondenseThoughts:
         call = instruct.calls[0]
         assert call["turns"] == []
         assert call["instruction"] == "Condense the thoughts."
-        assert call["context"] == thoughts
-        assert call["model"] == "test-model"
-        assert call["model_options"] == {"temperature": 0.0}
+        context = call["context"]
+        assert context is not None and len(context) == 1
+        block = context[0]
+        assert isinstance(block, TextMetadata)
+        assert block.title == "thoughts"
+        assert block.text == thoughts
 
     def test_usage_adjusted_by_compression_ratio(self):
         thoughts = "x" * 400

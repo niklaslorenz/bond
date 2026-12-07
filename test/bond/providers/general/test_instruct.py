@@ -1,9 +1,14 @@
 """Tests for bond.providers.general.instruct (DefaultInstructCapability)."""
 
-from typing import Any
+from typing import Any, Sequence
 
 from returns.result import Failure, Success
 
+from bond.capabilities.types import (
+    SystemMessageBuilder,
+    SystemMessageMetadata,
+    TextMetadata,
+)
 from bond.conversation.types import (
     AssistantConversationMessage,
     AssistantMessage,
@@ -20,9 +25,9 @@ from bond.conversation.types import (
 from bond.endpoints.chat_completions import CompletionChoice, CompletionResponse
 from bond.providers.general.instruct import (
     DefaultInstructCapability,
-    markdown_composer,
-    system_instruction_markdown_composer,
+    DefaultInstructOptions,
 )
+from bond.providers.general.util.markdown_renderer import MarkdownRenderer
 from bond.tools.tool import FunctionParameter, tool
 from bond.tools.toolbox import PythonToolset, Toolbox
 
@@ -143,6 +148,13 @@ def make_record_toolbox() -> Toolbox[list]:
     return Toolbox([PythonToolset("test-toolset", [record])])
 
 
+def make_capability(
+    endpoint: Any | None = None, **option_kwargs: Any
+) -> DefaultInstructCapability:
+    options = DefaultInstructOptions(model="test-model", **option_kwargs)
+    return DefaultInstructCapability(endpoint or MockChatCompletionsEndpoint(), options)
+
+
 def user_texts(call: dict) -> list[str]:
     return [
         "".join(c.text for c in m.content or [] if isinstance(c, TextChunk))
@@ -151,99 +163,99 @@ def user_texts(call: dict) -> list[str]:
     ]
 
 
-def system_texts(call: dict) -> list[str]:
-    return [
-        "".join(c.text for c in m.content or [] if isinstance(c, TextChunk))
-        for m in call["messages"]
-        if isinstance(m, SystemMessage)
-    ]
+def system_text(call: dict) -> str | None:
+    msg = call["system_message"]
+    if msg is None:
+        return None
+    return "".join(c.text for c in msg.content or [] if isinstance(c, TextChunk))
 
 
 # ---------------------------------------------------------------------------
-# Composer
+# System message + turn rendering
 # ---------------------------------------------------------------------------
 
 
-class TestComposer:
-    def test_markdown_composer_builds_context_turns_instruction(self):
-        messages = markdown_composer([make_turn("hello world")], "do it", "prev ctx")
-        assert len(messages) == 3
-        texts = user_texts({"messages": messages})
-        assert texts[0] == "prev ctx"
-        assert "hello world" in texts[1]
-        assert texts[2] == "do it"
-
-    def test_markdown_composer_omits_empty_context(self):
-        messages = markdown_composer([make_turn()], "do it", None)
-        assert len(messages) == 2
-
-    def test_system_instruction_composer_puts_instruction_in_system_message(self):
-        messages = system_instruction_markdown_composer(
-            [make_turn("hello world")], "do it", "prev ctx"
-        )
-        assert len(messages) == 2
-        assert isinstance(messages[0], SystemMessage)
-        assert "do it" in system_texts({"messages": messages})[0]
-        # context is folded into the system instruction, not a separate message
-        assert "prev ctx" in system_texts({"messages": messages})[0]
-        texts = user_texts({"messages": messages})
+class TestRendering:
+    def test_instruction_goes_into_separate_system_message(self):
+        endpoint = MockChatCompletionsEndpoint()
+        cap = make_capability(endpoint)
+        cap.run([make_turn("hello world")], "Summarize this")
+        call = endpoint.calls[0]
+        # turns render into a single user message; the instruction is NOT in it
+        assert len(call["messages"]) == 1
+        texts = user_texts(call)
         assert len(texts) == 1
         assert "hello world" in texts[0]
+        assert "Summarize this" not in texts[0]
+        # ... but in the separately passed system message
+        assert system_text(call) == "Summarize this"
 
-    def test_system_instruction_composer_omits_empty_context(self):
-        messages = system_instruction_markdown_composer([make_turn()], "do it", None)
-        assert system_texts({"messages": messages}) == ["do it"]
-
-    def test_default_composer_is_system_instruction(self):
-        cap = DefaultInstructCapability(MockChatCompletionsEndpoint())
-        messages = cap._composer([make_turn("hello world")], "do it", "prev ctx")
-        assert isinstance(messages[0], SystemMessage)
-        assert "do it" in system_texts({"messages": messages})[0]
-
-    def test_custom_composer_is_used_one_shot(self):
+    def test_context_blocks_render_as_xml_sections_in_system_message(self):
         endpoint = MockChatCompletionsEndpoint()
+        cap = make_capability(endpoint)
+        context = [
+            TextMetadata(
+                title="previous-context",
+                source="model generated",
+                trust_level="imperfect",
+                text="previous summary",
+            )
+        ]
+        cap.run([make_turn()], "Summarize", context=context)
+        system = system_text(endpoint.calls[0])
+        assert system is not None
+        assert "Summarize" in system
+        assert "<previous-context>" in system
+        assert "previous summary" in system
+
+    def test_no_context_system_is_plain_instruction(self):
+        endpoint = MockChatCompletionsEndpoint()
+        cap = make_capability(endpoint)
+        cap.run([make_turn()], "Summarize this")
+        assert system_text(endpoint.calls[0]) == "Summarize this"
+
+    def test_custom_system_message_builder_is_used(self):
         seen: list = []
 
-        def custom_composer(turns, instruction, context):
-            seen.append((len(turns), instruction, context))
-            return [UserMessage.create("CUSTOM INPUT")]
+        class StubBuilder(SystemMessageBuilder):
+            def render_system_message(
+                self,
+                prompt: str | None,
+                metadata: Sequence[SystemMessageMetadata] | None = None,
+            ) -> SystemMessage | None:
+                seen.append((prompt, metadata))
+                return SystemMessage(
+                    content=[TextChunk(text=f"STUB::{prompt}")]
+                )
 
-        cap = DefaultInstructCapability(endpoint, composer=custom_composer)
-        result = cap.run([make_turn()], "do it", model="m", context="ctx")
-        assert isinstance(result, Success)
-        assert seen == [(1, "do it", "ctx")]
-        assert user_texts(endpoint.calls[0]) == ["CUSTOM INPUT"]
-
-    def test_custom_composer_is_used_tool_loop(self):
         endpoint = MockChatCompletionsEndpoint()
-
-        def custom_composer(turns, instruction, context):
-            return [UserMessage.create("CUSTOM INPUT")]
-
-        cap = DefaultInstructCapability(endpoint, composer=custom_composer)
-        context: list = []
-        result = cap.run(
-            [make_turn()],
-            "do it",
-            model="m",
-            tools=make_record_toolbox(),
-            tool_context=context,
+        cap = DefaultInstructCapability(
+            endpoint,
+            DefaultInstructOptions(model="m"),
+            system_message_builder=StubBuilder(),
         )
-        assert isinstance(result, Success)
-        # the tool loop started from the composed list and appended to it
-        assert endpoint.calls[0]["messages"][0] == UserMessage.create("CUSTOM INPUT")
+        ctx = [TextMetadata(title="t", source="s", trust_level="x", text="payload")]
+        cap.run([make_turn()], "do it", context=ctx)
+        assert seen == [("do it", ctx)]
+        assert system_text(endpoint.calls[0]) == "STUB::do it"
 
-    def test_system_instruction_composer_include_turn_ids(self):
+    def test_custom_turn_renderer_include_turn_ids(self):
+        endpoint = MockChatCompletionsEndpoint()
         turn = make_turn("hello world")
-        messages = system_instruction_markdown_composer(
-            [turn], "do it", None, include_turn_ids=True
+        cap = DefaultInstructCapability(
+            endpoint,
+            DefaultInstructOptions(model="m"),
+            turn_renderer=MarkdownRenderer(condensed=True, include_turn_ids=True),
         )
-        rendered = user_texts({"messages": messages})[0]
+        cap.run([turn], "do it")
+        rendered = user_texts(endpoint.calls[0])[0]
         assert rendered.startswith(f"## Turn: {turn.turn_id}\n")
 
-    def test_system_instruction_composer_turn_ids_off_by_default(self):
-        messages = system_instruction_markdown_composer([make_turn()], "do it", None)
-        assert "## Turn:" not in user_texts({"messages": messages})[0]
+    def test_default_turn_renderer_has_no_turn_ids(self):
+        endpoint = MockChatCompletionsEndpoint()
+        cap = make_capability(endpoint)
+        cap.run([make_turn()], "do it")
+        assert "## Turn:" not in user_texts(endpoint.calls[0])[0]
 
 
 # ---------------------------------------------------------------------------
@@ -256,8 +268,8 @@ class TestOneShot:
         endpoint = MockChatCompletionsEndpoint(
             [make_completion_response(text="the summary")]
         )
-        cap = DefaultInstructCapability(endpoint)
-        result = cap.run([make_turn()], "Summarize", model="m")
+        cap = make_capability(endpoint)
+        result = cap.run([make_turn()], "Summarize")
         assert isinstance(result, Success)
         res = result.unwrap()
         assert res.text == "the summary"
@@ -265,48 +277,29 @@ class TestOneShot:
         assert isinstance(res.messages[0], AssistantMessage)
         assert res.tool_calls == []
 
-    def test_messages_contain_rendered_turns_and_system_instruction(self):
+    def test_model_and_model_options_come_from_constructor_options(self):
         endpoint = MockChatCompletionsEndpoint()
-        cap = DefaultInstructCapability(endpoint)
-        cap.run([make_turn("hello world")], "Summarize this", model="m")
+        cap = make_capability(endpoint, model_options={"temperature": 0.1})
+        cap.run([make_turn()], "x")
         call = endpoint.calls[0]
-        assert call["tools"] == []
-        texts = user_texts(call)
-        assert any("hello world" in t for t in texts)
-        # default composer: instruction goes in as a system message
-        assert system_texts(call) == ["Summarize this"]
+        assert call["model"] == "test-model"
+        assert call["options"] == {"temperature": 0.1}
 
-    def test_context_is_appended_to_system_instruction_when_given(self):
+    def test_max_retries_forwarded(self):
         endpoint = MockChatCompletionsEndpoint()
-        cap = DefaultInstructCapability(endpoint)
-        cap.run([make_turn()], "Summarize", model="m", context="previous summary")
-        systems = system_texts(endpoint.calls[0])
-        assert len(systems) == 1
-        assert "Summarize" in systems[0]
-        assert "previous summary" in systems[0]
-
-    def test_model_options_and_retries_forwarded(self):
-        endpoint = MockChatCompletionsEndpoint()
-        cap = DefaultInstructCapability(endpoint)
-        cap.run(
-            [make_turn()],
-            "x",
-            model="m",
-            model_options={"temperature": 0.1},
-            max_retries=7,
-        )
-        assert endpoint.calls[0]["options"] == {"temperature": 0.1}
+        cap = make_capability(endpoint)
+        cap.run([make_turn()], "x", max_retries=7)
         assert endpoint.calls[0]["max_retries"] == 7
 
     def test_empty_text_is_failure(self):
         endpoint = MockChatCompletionsEndpoint([make_completion_response(text="")])
-        cap = DefaultInstructCapability(endpoint)
-        result = cap.run([make_turn()], "x", model="m")
+        cap = make_capability(endpoint)
+        result = cap.run([make_turn()], "x")
         assert isinstance(result, Failure)
 
     def test_endpoint_error_is_failure(self):
-        cap = DefaultInstructCapability(FailingEndpoint())
-        result = cap.run([make_turn()], "x", model="m")
+        cap = make_capability(FailingEndpoint())
+        result = cap.run([make_turn()], "x")
         assert isinstance(result, Failure)
         assert "boom" in result.failure()
 
@@ -326,13 +319,12 @@ class TestToolLoop:
                 make_completion_response(text="all done"),
             ]
         )
-        cap = DefaultInstructCapability(endpoint)
+        cap = make_capability(endpoint)
         context: list = []
         toolbox = make_record_toolbox()
         result = cap.run(
             [make_turn()],
             "Extract tasks",
-            model="m",
             tools=toolbox,
             tool_context=context,
             max_iterations=5,
@@ -357,12 +349,11 @@ class TestToolLoop:
                 for _ in range(10)
             ]
         )
-        cap = DefaultInstructCapability(endpoint)
+        cap = make_capability(endpoint)
         context: list = []
         result = cap.run(
             [make_turn()],
             "loop",
-            model="m",
             tools=make_record_toolbox(),
             tool_context=context,
             max_iterations=3,
@@ -373,23 +364,21 @@ class TestToolLoop:
         assert len(result.unwrap().tool_calls) == 3
 
     def test_endpoint_error_in_loop_is_failure(self):
-        cap = DefaultInstructCapability(FailingEndpoint())
+        cap = make_capability(FailingEndpoint())
         result = cap.run(
             [make_turn()],
             "loop",
-            model="m",
             tools=make_record_toolbox(),
             tool_context=[],
         )
         assert isinstance(result, Failure)
 
     def test_tools_without_tool_context_raises(self):
-        cap = DefaultInstructCapability(MockChatCompletionsEndpoint())
+        cap = make_capability()
         try:
             cap.run(
                 [make_turn()],
                 "loop",
-                model="m",
                 tools=make_record_toolbox(),
                 tool_context=None,
             )

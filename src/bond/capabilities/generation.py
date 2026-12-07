@@ -1,4 +1,4 @@
-from typing import Protocol
+from typing import Protocol, Sequence
 
 from pydantic import BaseModel
 from returns.result import Result
@@ -29,5 +29,5 @@ class GenerationCapability(Protocol):
         triggers: GenerationTriggers,
         callback: ChatCompletionStreamCallback | None,
         tools: list[Tool] | None,
-        subsystem_metadata: list[SystemMessageMetadata] | None = None,
+        metadata: Sequence[SystemMessageMetadata] | None = None,
     ) -> Result[tuple[AssistantConversationMessage, UsageInfo], str]: ...

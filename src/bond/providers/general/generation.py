@@ -1,4 +1,4 @@
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Sequence
 
 from pydantic import BaseModel
 from returns.result import Failure, Result, Success
@@ -58,7 +58,7 @@ class DefaultGenerationCapability:
         triggers: GenerationTriggers,
         callback: ChatCompletionStreamCallback | None,
         tools: list[Tool] | None,
-        subsystem_metadata: list[SystemMessageMetadata] | None = None,
+        metadata: Sequence[SystemMessageMetadata] | None = None,
         model_options: dict[str, Any] | None = None,
     ) -> Result[tuple[AssistantConversationMessage, UsageInfo], str]:
         can_stream = self._chat_completions.supports_streaming()
@@ -67,9 +67,8 @@ class DefaultGenerationCapability:
             return Failure("Streaming is not supported by the provided endpoint")
 
         system_message = self._system_message_builder.render_system_message(
-            conversation,
             self._options.system_prompt,
-            subsystem_metadata=subsystem_metadata,
+            metadata,
         )
         messages = self._message_list_builder.render_conversation(conversation)
 

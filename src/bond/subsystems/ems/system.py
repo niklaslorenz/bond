@@ -9,10 +9,14 @@ from bond.capabilities.instruct import InstructCapability
 from bond.capabilities.types import SystemMessageMetadata
 from bond.conversation.conversation import Conversation
 from bond.conversation.types import Episode, Turn
-from bond.providers.general.util.xml_serializer import dict_to_xml
 from bond.subsystems.base import Subsystem
 from bond.subsystems.ems.task_list_item import TaskListItem, TaskStatus
-from bond.subsystems.ems.types import EMSMetadata, EpisodicEvent, SalienceAspect, SalienceTag
+from bond.subsystems.ems.types import (
+    EMSMetadata,
+    EpisodicEvent,
+    SalienceAspect,
+    SalienceTag,
+)
 from bond.tools.tool import FunctionParameter, tool
 from bond.tools.toolbox import PythonToolset, Toolbox
 from bond.util import resolve_prompts
@@ -49,7 +53,11 @@ def _parse_salience(raw: str) -> dict[SalienceAspect, SalienceTag] | None:
             continue
         aspect, sep, tag = pair.partition("=")
         aspect, tag = aspect.strip(), tag.strip()
-        if not sep or aspect not in get_args(SalienceAspect) or tag not in get_args(SalienceTag):
+        if (
+            not sep
+            or aspect not in get_args(SalienceAspect)
+            or tag not in get_args(SalienceTag)
+        ):
             return None
         salience[aspect] = tag  # type: ignore[typeddict-item]
     return salience
@@ -202,27 +210,20 @@ def create_event(
 
 class ExtractionOptions(BaseModel):
     prompt: str
-    """The extraction prompt; may contain ``{PROMPT:name}`` references,
-    resolved via :func:`bond.util.resolve_prompts` in ``from_config``."""
-
-    model: str
-    model_options: dict[str, Any]
     iterations: int
 
-
-class ExtractTasksOptions(ExtractionOptions):
-    pass
+    def resolve(self, runtime: "BondRuntime"):
+        self.prompt = resolve_prompts(self.prompt, runtime)
 
 
 class EmsOptions(BaseModel):
     instruct: dict[str, Any] = Field(default_factory=dict)
-    """Instruct-capability config block, e.g. ``{"provider": "mistral",
-    "include_turn_ids": True}``. The ``provider`` key names the provider whose
-    instruct capability runs extraction; all remaining keys are passed down to
-    ``provider.instruct(...)`` unchanged."""
-
-    extract_tasks: ExtractTasksOptions
+    extract_tasks: ExtractionOptions
     extract_events: ExtractionOptions
+
+    def resolve(self, runtime: "BondRuntime"):
+        self.extract_tasks.resolve(runtime)
+        self.extract_events.resolve(runtime)
 
 
 class EmsSystemMessageMetadata(SystemMessageMetadata):
@@ -233,6 +234,12 @@ class EmsSystemMessageMetadata(SystemMessageMetadata):
     """
 
     task_list: list[TaskListItem] = Field(default_factory=list)
+
+
+class TaskUpdatesMetadata(SystemMessageMetadata):
+    """Task updates extracted from fresh turns, passed as instruct context."""
+
+    task_updates: list[TaskListItem] = Field(default_factory=list)
 
 
 class Ems(Subsystem):
@@ -253,9 +260,10 @@ class Ems(Subsystem):
         blocks); its remaining keys are passed down to ``provider.instruct(...)``
         unchanged. Options besides ``type`` are validated as :class:`EmsOptions`.
         """
-        options = EmsOptions.model_validate({k: v for k, v in config.items() if k != "type"})
-        options.extract_tasks.prompt = resolve_prompts(options.extract_tasks.prompt, runtime) or ""
-        options.extract_events.prompt = resolve_prompts(options.extract_events.prompt, runtime) or ""
+        options = EmsOptions.model_validate(
+            {k: v for k, v in config.items() if k != "type"}
+        )
+        options.resolve(runtime)
         instruct_config = options.instruct
         provider_name = instruct_config.get("provider")
         if provider_name is None:
@@ -362,11 +370,20 @@ class Ems(Subsystem):
         result = self._instruct.run(
             turns,
             self._options.extract_tasks.prompt,
-            model=self._options.extract_tasks.model,
-            model_options=self._options.extract_tasks.model_options,
             tools=toolbox,
             tool_context=context,
-            context=_render_task_list(task_list),
+            context=(
+                [
+                    EmsSystemMessageMetadata(
+                        title="task-list",
+                        source="self-maintained",
+                        trust_level="imperfect",
+                        task_list=list(task_list),
+                    )
+                ]
+                if task_list
+                else None
+            ),
             max_iterations=iterations,
             max_retries=max_retries,
         )
@@ -395,11 +412,20 @@ class Ems(Subsystem):
         result = self._instruct.run(
             turns,
             self._options.extract_events.prompt,
-            model=self._options.extract_events.model,
-            model_options=self._options.extract_events.model_options,
             tools=toolbox,
             tool_context=context,
-            context=_render_task_updates(task_updates),
+            context=(
+                [
+                    TaskUpdatesMetadata(
+                        title="task-updates",
+                        source="self-maintained",
+                        trust_level="imperfect",
+                        task_updates=list(task_updates),
+                    )
+                ]
+                if task_updates
+                else None
+            ),
             max_iterations=iterations,
             max_retries=max_retries,
         )
@@ -442,7 +468,11 @@ def resolve_turn_ids(model_ids: Iterable[str], known_ids: Iterable[str]) -> list
             d = _hamming_hex(rid, k)
             if best_dist is None or d < best_dist:
                 best, best_dist = k, d
-        if best is not None and best_dist <= TURN_ID_HAMMING_THRESHOLD:
+        if (
+            best is not None
+            and best_dist is not None
+            and best_dist <= TURN_ID_HAMMING_THRESHOLD
+        ):
             resolved.append(best)
         else:
             logger.warning(
@@ -450,22 +480,6 @@ def resolve_turn_ids(model_ids: Iterable[str], known_ids: Iterable[str]) -> list
                 f"(closest known id distance {best_dist})"
             )
     return resolved
-
-
-def _render_task_list(task_list: Sequence[TaskListItem]) -> str | None:
-    if not task_list:
-        return None
-    return dict_to_xml(
-        {"task_list": [t.model_dump(mode="json") for t in task_list]}
-    )
-
-
-def _render_task_updates(updates: Sequence[TaskListItem]) -> str | None:
-    if not updates:
-        return None
-    return dict_to_xml(
-        {"task_updates": [u.model_dump(mode="json") for u in updates]}
-    )
 
 
 def _turn_order(entry: EmsEntry, turn_index: dict[str, int]) -> int:

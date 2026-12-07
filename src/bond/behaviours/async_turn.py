@@ -7,6 +7,7 @@ from bond.behaviours.async_turn_event import *
 from bond.behaviours.types import TurnStatus
 from bond.capabilities.generation import GenerationTriggers
 from bond.conversation.conversation import Conversation
+from bond.conversation.metadata import extract_conversation_metadata
 from bond.conversation.types import (
     AssistantConversationMessage,
     TextChunk,
@@ -131,6 +132,9 @@ class AsyncAgentTurn:
             if (metadata := subsystem.get_system_message_metadata(conversation))
             is not None
         ]
+        metadata = extract_conversation_metadata(
+            conversation, self._persona, self._runtime, subsystem_metadata
+        )
         response = await self._loop.run_in_executor(
             None,
             self._generation.generate,
@@ -138,7 +142,7 @@ class AsyncAgentTurn:
             triggers,
             insert_chunk if self._stream else None,
             tools,
-            subsystem_metadata,
+            metadata,
         )
         if isinstance(response, Failure):
             await self._event_queue.put(AsyncTurnErrorEvent(response.failure()))
@@ -210,15 +214,13 @@ class AsyncAgentTurn:
         subsystem (the ``/summarize`` command path), then fire archive hooks
         for any newly archived episodes."""
         subsystem = next(
-            (
-                s
-                for s in self._persona.subsystems
-                if isinstance(s, Summarization)
-            ),
+            (s for s in self._persona.subsystems if isinstance(s, Summarization)),
             None,
         )
         if subsystem is None:
-            logger.warning("summarize() called but no summarization subsystem configured")
+            logger.warning(
+                "summarize() called but no summarization subsystem configured"
+            )
             return None
         archived_before = self._archived_episode_ids(conversation)
         result = await self._loop.run_in_executor(

@@ -11,11 +11,15 @@ from bond.providers.general.generation import (
     DefaultGenerationCapability,
     DefaultGenerationOptions,
 )
-from bond.providers.general.instruct import DefaultInstructCapability
+from bond.providers.general.instruct import (
+    DefaultInstructCapability,
+    DefaultInstructOptions,
+)
 from bond.providers.general.util import DefaultMessageListBuilder
 from bond.providers.general.util.default_system_message_builder import (
     DefaultSystemMessageBuilder,
 )
+from bond.providers.general.util.markdown_renderer import MarkdownRenderer
 from bond.providers.ollama.chat_completions import OllamaChatCompletions
 from bond.providers.ollama.config import OllamaConfig
 from bond.providers.ollama.models import OllamaModels
@@ -87,17 +91,13 @@ class Ollama:
         runtime: "BondRuntime | None" = None,
     ) -> DefaultGenerationCapability:
         options = DefaultGenerationOptions.model_validate(config)
+        options.resolve(runtime)
         return DefaultGenerationCapability(
             name,
             options,
             self.chat_completions(),
             10,
-            DefaultSystemMessageBuilder(
-                include_prefix_summary=True,
-                include_skills=True,
-                include_managed_directories=True,
-                runtime=runtime,
-            ),
+            DefaultSystemMessageBuilder(),
             DefaultMessageListBuilder(),
         )
 
@@ -110,7 +110,13 @@ class Ollama:
         config: dict[str, Any],
         runtime: "BondRuntime | None" = None,
     ) -> DefaultInstructCapability:
-        return DefaultInstructCapability(self.chat_completions())
+        options = DefaultInstructOptions.model_validate(config)
+        return DefaultInstructCapability(
+            self.chat_completions(),
+            options,
+            system_message_builder=DefaultSystemMessageBuilder(),
+            turn_renderer=MarkdownRenderer(condensed=True, include_turn_ids=True),
+        )
 
     def memory(self, config: dict[str, Any], runtime: "BondRuntime | None" = None):
         # Not implemented

@@ -16,7 +16,7 @@ from pydantic import BaseModel
 from returns.result import Failure, Result, Success
 
 from bond.capabilities.instruct import InstructCapability
-from bond.capabilities.types import SystemMessageMetadata
+from bond.capabilities.types import SystemMessageMetadata, TextMetadata
 from bond.conversation.conversation import Conversation
 from bond.conversation.types import TextChunk, ThinkChunk, Turn
 from bond.subsystems.base import Subsystem
@@ -31,12 +31,12 @@ logger = logging.getLogger(__name__)
 class ThoughtCondensationOptions(BaseModel):
     token_threshold: int
     """Condense when the thought trace's estimated tokens (chars // 4) exceed this."""
-    model: str
-    """Model used for the condensation instruction."""
-    model_options: dict[str, Any] | None = None
     prompt: str
     """The condensation prompt; may contain ``{PROMPT:name}`` references,
     resolved via :func:`bond.util.resolve_prompts` in ``from_config``."""
+
+    def resolve(self, runtime: "BondRuntime"):
+        self.prompt = resolve_prompts(self.prompt, runtime)
 
 
 class ThoughtCondensation(Subsystem):
@@ -44,24 +44,20 @@ class ThoughtCondensation(Subsystem):
 
     type: ClassVar[str] = "thought_condensation"
 
-    def __init__(self, options: ThoughtCondensationOptions, instruct: InstructCapability):
+    def __init__(
+        self, options: ThoughtCondensationOptions, instruct: InstructCapability
+    ):
         self._options = options
         self._instruct = instruct
 
     @classmethod
-    def from_config(cls, config: dict[str, Any], runtime: "BondRuntime") -> "ThoughtCondensation":
-        """Build from a persona config block, e.g.
-        ``{"type": "thought_condensation", "provider": "mistral", "token_threshold": ..., ...}``.
-
-        ``provider`` names the provider whose ``instruct`` capability runs the
-        condensation. The remaining keys (minus ``type``/``provider``) are
-        validated as :class:`ThoughtCondensationOptions`; the prompt is
-        resolved via ``resolve_prompts``.
-        """
+    def from_config(
+        cls, config: dict[str, Any], runtime: "BondRuntime"
+    ) -> "ThoughtCondensation":
         options = ThoughtCondensationOptions.model_validate(
             {k: v for k, v in config.items() if k != "type" and k != "provider"}
         )
-        options.prompt = resolve_prompts(options.prompt, runtime) or ""
+        options.resolve(runtime)
         provider_name = config.get("provider")
         if provider_name is None:
             raise ValueError(
@@ -116,9 +112,14 @@ class ThoughtCondensation(Subsystem):
         result = self._instruct.run(
             [],
             self._options.prompt,
-            model=self._options.model,
-            model_options=self._options.model_options,
-            context=thoughts,
+            context=[
+                TextMetadata(
+                    title="thoughts",
+                    source="model generated",
+                    trust_level="imperfect",
+                    text=thoughts,
+                )
+            ],
         )
         if isinstance(result, Failure):
             return result
@@ -130,7 +131,9 @@ class ThoughtCondensation(Subsystem):
         compression_ratio = len(condensate) / len(thoughts)
         new_completion_tokens = int(turn.usage.completion_tokens * compression_ratio)
         turn.usage.total_tokens = (
-            turn.usage.total_tokens - turn.usage.completion_tokens + new_completion_tokens
+            turn.usage.total_tokens
+            - turn.usage.completion_tokens
+            + new_completion_tokens
         )
         turn.usage.completion_tokens = new_completion_tokens
         return Success(condensate)

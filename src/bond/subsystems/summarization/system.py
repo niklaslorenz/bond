@@ -14,7 +14,7 @@ from pydantic import BaseModel
 from returns.result import Failure, Result, Success
 
 from bond.capabilities.instruct import InstructCapability
-from bond.capabilities.types import SystemMessageMetadata
+from bond.capabilities.types import SystemMessageMetadata, TextMetadata
 from bond.conversation.conversation import Conversation
 from bond.subsystems.base import Subsystem
 from bond.util import resolve_prompts
@@ -32,12 +32,12 @@ class SummarizationOptions(BaseModel):
     """Always keep this many of the newest turns unsummarized."""
     min_summarized_turns: int
     """Don't summarize unless at least this many turns would be archived."""
-    model: str
-    """Model used for the summarization instruction."""
-    model_options: dict[str, Any] | None = None
     prompt: str
     """The summarization prompt; may contain ``{PROMPT:name}`` references,
     resolved via :func:`bond.util.resolve_prompts` in ``from_config``."""
+
+    def resolve(self, runtime: "BondRuntime"):
+        self.prompt = resolve_prompts(self.prompt, runtime)
 
 
 class Summarization(Subsystem):
@@ -55,19 +55,22 @@ class Summarization(Subsystem):
         self._instruct = instruct
 
     @classmethod
-    def from_config(cls, config: dict[str, Any], runtime: "BondRuntime") -> "Summarization":
+    def from_config(
+        cls, config: dict[str, Any], runtime: "BondRuntime"
+    ) -> "Summarization":
         """Build from a persona config block, e.g.
         ``{"type": "summarization", "provider": "mistral", "token_threshold": ..., ...}``.
 
         ``provider`` names the provider whose ``instruct`` capability runs the
-        summarization. The remaining keys (minus ``type``) are validated as
-        :class:`SummarizationOptions`; the summary prompt is resolved via
-        ``resolve_prompts``.
+        summarization (the full config, including ``model``/``model_options``,
+        is passed to ``provider.instruct(...)``). The remaining keys (minus
+        ``type``) are validated as :class:`SummarizationOptions`; the summary
+        prompt is resolved via ``resolve_prompts``.
         """
         options = SummarizationOptions.model_validate(
             {k: v for k, v in config.items() if k != "type" and k != "provider"}
         )
-        options.prompt = resolve_prompts(options.prompt, runtime) or ""
+        options.resolve(runtime)
         provider_name = config.get("provider")
         if provider_name is None:
             raise ValueError(
@@ -118,12 +121,22 @@ class Summarization(Subsystem):
             return Success(0)
 
         turns = conversation.last_episode.turns[:n_summarized_turns]
+        prefix_summary = conversation.last_episode.prefix_summary
         result = self._instruct.run(
             turns,
             self._options.prompt,
-            model=self._options.model,
-            model_options=self._options.model_options,
-            context=conversation.last_episode.prefix_summary,
+            context=(
+                [
+                    TextMetadata(
+                        title="previous-context",
+                        source="model generated",
+                        trust_level="imperfect",
+                        text=prefix_summary,
+                    )
+                ]
+                if prefix_summary is not None
+                else None
+            ),
         )
         if isinstance(result, Failure):
             return result
