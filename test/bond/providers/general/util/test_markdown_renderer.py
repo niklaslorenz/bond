@@ -562,6 +562,52 @@ class TestRenderTurn:
             "## assistant (Assistant):\nDone"
         )
 
+    def test_turn_ids_omitted_by_default(self):
+        renderer = MarkdownRenderer()
+        turn = Turn(
+            user_message=make_user_message("Hello"),
+            assistant_response=make_assistant_message("Hi"),
+            usage=make_usage(),
+        )
+        assert "## Turn:" not in renderer.render_turn(turn)
+
+    def test_turn_ids_included_as_h2_heading_when_enabled(self):
+        renderer = MarkdownRenderer(include_turn_ids=True)
+        turn = Turn(
+            user_message=make_user_message("Hello"),
+            assistant_response=make_assistant_message("Hi"),
+            usage=make_usage(),
+        )
+        result = renderer.render_turn(turn)
+        assert result == (
+            f"## Turn: {turn.turn_id}\n"
+            "## user (User):\nHello"
+            "## assistant (Assistant):\nHi"
+        )
+
+    def test_turn_id_heading_with_tool_messages(self):
+        renderer = MarkdownRenderer(include_turn_ids=True)
+        turn = Turn(
+            tool_messages=[make_tool_message("Tool result", name="search")],
+            assistant_response=make_assistant_message("Done"),
+            usage=make_usage(),
+        )
+        result = renderer.render_turn(turn)
+        assert result.startswith(f"## Turn: {turn.turn_id}\n## search (Tool):")
+
+    def test_turn_ids_with_condensed(self):
+        renderer = MarkdownRenderer(condensed=True, include_turn_ids=True)
+        turn = Turn(
+            user_message=make_user_message("Hello"),
+            assistant_response=make_assistant_message(
+                "Hi", condensed_thoughts="thinking..."
+            ),
+            usage=make_usage(),
+        )
+        result = renderer.render_turn(turn)
+        assert result.startswith(f"## Turn: {turn.turn_id}\n## user (User):\n")
+        assert "```thinking\nthinking...\n```" in result
+
 
 # ---------------------------------------------------------------------------
 # MarkdownRenderer - integration / combined scenarios

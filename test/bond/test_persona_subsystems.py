@@ -149,8 +149,14 @@ class TestInstantiateWiresSubsystems:
             subsystems=[
                 {
                     "type": "ems",
-                    "provider": "test",
+                    "instruct": {"provider": "test"},
                     "extract_tasks": {
+                        "prompt": "p",
+                        "model": "m",
+                        "model_options": {},
+                        "iterations": 1,
+                    },
+                    "extract_events": {
                         "prompt": "p",
                         "model": "m",
                         "model_options": {},

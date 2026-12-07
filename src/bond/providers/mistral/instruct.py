@@ -9,13 +9,29 @@ within one subsystem share a cache key without colliding across subsystems.
 from typing import Any, Sequence
 from uuid import uuid4
 
+from pydantic import BaseModel
 from returns.result import Result
 
 from bond.capabilities.instruct import InstructCapability, InstructResult
 from bond.conversation.types import Turn
-from bond.providers.general.instruct import DefaultInstructCapability, InstructComposer
+from bond.providers.general.instruct import (
+    DefaultInstructCapability,
+    InstructComposer,
+)
 from bond.providers.mistral.chat_completions import MistralChatCompletions
 from bond.tools.toolbox import Toolbox
+
+
+class MistralInstructOptions(BaseModel):
+    """Options for :meth:`Mistral.instruct`, taken from the caller's config dict.
+
+    Extra keys in the config (e.g. subsystem options like ``extract_tasks``)
+    are ignored.
+    """
+
+    include_turn_ids: bool = False
+    """Render each turn with a ``## Turn: <id>`` heading in the composer, so the
+    model can reference turn ids (e.g. in extracted events)."""
 
 
 class MistralInstructCapability(DefaultInstructCapability):

@@ -59,9 +59,13 @@ def markdown_composer(
 
 
 def system_instruction_markdown_composer(
-    turns: Sequence[Turn], instruction: str, context: str | None
+    turns: Sequence[Turn],
+    instruction: str,
+    context: str | None,
+    *,
+    include_turn_ids: bool = False,
 ) -> list[Message]:
-    renderer = MarkdownRenderer(condensed=True)
+    renderer = MarkdownRenderer(condensed=True, include_turn_ids=include_turn_ids)
     message_list: list[Message] = []
     if context is not None:
         instruction += f"\n\n# Additional Context:\n{context}"

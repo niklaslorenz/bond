@@ -1,4 +1,5 @@
 import os
+from functools import partial
 from typing import TYPE_CHECKING, Any, Type
 
 from bond.providers.general.generation import (
@@ -9,11 +10,15 @@ from bond.providers.general.tts import DefaultTTSCapability, DefaultTTSOptions
 from bond.providers.general.util.default_system_message_builder import (
     DefaultSystemMessageBuilder,
 )
+from bond.providers.general.instruct import system_instruction_markdown_composer
 from bond.providers.mistral.chat_completions import MistralChatCompletions
 from bond.providers.mistral.config import MistralConfig
 from bond.providers.mistral.embeddings import MistralEmbeddings
 from bond.providers.mistral.generation import MistralGeneration
-from bond.providers.mistral.instruct import MistralInstructCapability
+from bond.providers.mistral.instruct import (
+    MistralInstructCapability,
+    MistralInstructOptions,
+)
 from bond.providers.mistral.models import MistralModels
 from bond.providers.mistral.tts import MistralTTS
 from bond.providers.mistral.util.message_list_builder import MistralMessageListBuilder
@@ -52,9 +57,16 @@ class Mistral:
         config: dict[str, Any],
         runtime: "BondRuntime | None" = None,
     ) -> MistralInstructCapability:
-        # Default markdown composer; injects a uuid4 prompt_cache_key into
-        # model_options when the caller didn't provide one.
-        return MistralInstructCapability(self.chat_completions())
+        # System-instruction markdown composer; injects a uuid4 prompt_cache_key
+        # into model_options when the caller didn't provide one. The composer is
+        # fixed per capability instance — callers configure it via the config
+        # dict (e.g. ``include_turn_ids`` for EMS extraction).
+        options = MistralInstructOptions.model_validate(config)
+        composer = partial(
+            system_instruction_markdown_composer,
+            include_turn_ids=options.include_turn_ids,
+        )
+        return MistralInstructCapability(self.chat_completions(), composer=composer)
 
     def generation(
         self,

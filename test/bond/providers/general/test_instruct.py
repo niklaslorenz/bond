@@ -233,6 +233,18 @@ class TestComposer:
         # the tool loop started from the composed list and appended to it
         assert endpoint.calls[0]["messages"][0] == UserMessage.create("CUSTOM INPUT")
 
+    def test_system_instruction_composer_include_turn_ids(self):
+        turn = make_turn("hello world")
+        messages = system_instruction_markdown_composer(
+            [turn], "do it", None, include_turn_ids=True
+        )
+        rendered = user_texts({"messages": messages})[0]
+        assert rendered.startswith(f"## Turn: {turn.turn_id}\n")
+
+    def test_system_instruction_composer_turn_ids_off_by_default(self):
+        messages = system_instruction_markdown_composer([make_turn()], "do it", None)
+        assert "## Turn:" not in user_texts({"messages": messages})[0]
+
 
 # ---------------------------------------------------------------------------
 # One-shot

@@ -7,14 +7,22 @@ from bond.conversation.types import (
     ThinkChunk,
     ToolCall,
     ToolConversationMessage,
+    Turn,
     UserConversationMessage,
 )
 
 
 class MarkdownRenderer(ConversationRenderer[str]):
-    def __init__(self, *, condensed: bool = False):
+    def __init__(self, *, condensed: bool = False, include_turn_ids: bool = False):
         super().__init__(lambda x: "".join(x))
         self._condensed = condensed
+        self._include_turn_ids = include_turn_ids
+
+    def render_turn(self, turn: Turn) -> str:
+        rendered = super().render_turn(turn)
+        if self._include_turn_ids:
+            return f"## Turn: {turn.turn_id}\n{rendered}"
+        return rendered
 
     def render_user_message(self, user_message: UserConversationMessage) -> str:
         content = [f"## {user_message.name} (User):\n"]

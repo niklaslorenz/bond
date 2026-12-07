@@ -10,6 +10,7 @@ from bond.conversation.conversation import Conversation
 from bond.conversation.types import (
     AssistantConversationMessage,
     AssistantMessage,
+    Episode,
     TextChunk,
     Turn,
     UsageInfo,
@@ -21,12 +22,16 @@ from bond.subsystems.ems.system import (
     Ems,
     EmsOptions,
     EmsSystemMessageMetadata,
+    resolve_turn_ids,
 )
 from bond.subsystems.ems.task_list_item import TaskListItem
-from bond.subsystems.ems.types import EMSMetadata
+from bond.subsystems.ems.types import EMSMetadata, EpisodicEvent
 
 
-def make_turn(text: str = "hi") -> Turn:
+def make_turn(text: str = "hi", turn_id: str | None = None) -> Turn:
+    kwargs = {}
+    if turn_id is not None:
+        kwargs["turn_id"] = turn_id
     return Turn(
         user_message=UserConversationMessage(
             message=UserMessage(content=[TextChunk(text=text)]), name="user"
@@ -36,7 +41,16 @@ def make_turn(text: str = "hi") -> Turn:
             name="assistant",
         ),
         usage=UsageInfo(completion_tokens=1, prompt_tokens=2, total_tokens=10),
+        **kwargs,
     )
+
+
+EXTRACT_EVENTS_OPTS = {
+    "prompt": "p",
+    "model": "m",
+    "model_options": {},
+    "iterations": 1,
+}
 
 
 def make_ems_options() -> EmsOptions:
@@ -47,7 +61,13 @@ def make_ems_options() -> EmsOptions:
                 "model": "test-model",
                 "model_options": {},
                 "iterations": 1,
-            }
+            },
+            "extract_events": {
+                "prompt": "extract events",
+                "model": "test-model",
+                "model_options": {},
+                "iterations": 1,
+            },
         }
     )
 
@@ -65,6 +85,53 @@ def make_conversation_with_task_list(
         task_list=[TaskListItem(description=d, status=s) for d, s in items]  # type: ignore[arg-type]
     )
     return conv
+
+
+class TestEpisodicEvent:
+    def test_schema_and_defaults(self):
+        ev = EpisodicEvent(
+            type="decision",
+            salience={"importance": "high", "unexpectedness": "low"},
+            summary="subsystems order matters",
+        )
+        assert ev.id  # uuid generated
+        assert ev.turn_ids == []
+        assert ev.created_at is not None
+        assert ev.salience == {"importance": "high", "unexpectedness": "low"}
+
+    def test_salience_tags_are_validated(self):
+        with pytest.raises(Exception):
+            EpisodicEvent(type="x", salience={"importance": "huge"}, summary="y")
+
+    def test_salience_aspects_are_validated(self):
+        with pytest.raises(Exception):
+            EpisodicEvent(type="x", salience={"vibes": "high"}, summary="y")
+        # sparse dict: not every aspect needs an entry
+        ev = EpisodicEvent(type="x", salience={"novelty": "none"}, summary="y")
+        assert ev.salience == {"novelty": "none"}
+
+    def test_ems_metadata_has_events_list(self):
+        meta = EMSMetadata()
+        assert meta.events == []
+        ev = EpisodicEvent(
+            type="correction",
+            salience={"importance": "moderate"},
+            summary="x",
+            turn_ids=["t1", "t2"],
+        )
+        meta.events.append(ev)
+        assert EMSMetadata.model_validate(meta.model_dump(mode="json")).events[0].turn_ids == [
+            "t1",
+            "t2",
+        ]
+
+
+class TestTaskListItemTurnIds:
+    def test_default_empty_and_serializes(self):
+        item = TaskListItem(description="d", status="open")
+        assert item.turn_ids == []
+        item.turn_ids.append("t1")
+        assert TaskListItem.model_validate(item.model_dump(mode="json")).turn_ids == ["t1"]
 
 
 class TestEmsMetadata:
@@ -117,19 +184,45 @@ class TestEmsFromConfig:
         subsystem = Ems.from_config(
             {
                 "type": "ems",
-                "provider": "test-provider",
+                "instruct": {"provider": "test-provider"},
                 "extract_tasks": {
                     "prompt": "p",
                     "model": "m",
                     "model_options": {},
                     "iterations": 2,
                 },
+                "extract_events": EXTRACT_EVENTS_OPTS,
             },
             runtime,
         )
         assert isinstance(subsystem, Ems)
         runtime.get_provider.assert_called_once_with("test-provider")
         assert subsystem._options.extract_tasks.iterations == 2
+        # no extra instruct keys -> empty dict passed down
+        provider.instruct.assert_called_once_with({}, runtime)
+
+    def test_from_config_passes_instruct_options_to_provider(self):
+        runtime = MagicMock()
+        provider = MagicMock()
+        provider.instruct.return_value = MagicMock()
+        runtime.get_provider.return_value = provider
+
+        Ems.from_config(
+            {
+                "type": "ems",
+                "instruct": {"provider": "test-provider", "include_turn_ids": True},
+                "extract_tasks": {
+                    "prompt": "p",
+                    "model": "m",
+                    "model_options": {},
+                    "iterations": 2,
+                },
+                "extract_events": EXTRACT_EVENTS_OPTS,
+            },
+            runtime,
+        )
+        # "provider" itself is consumed, not passed down
+        provider.instruct.assert_called_once_with({"include_turn_ids": True}, runtime)
 
     def test_from_config_missing_provider_raises(self):
         with pytest.raises(ValueError, match="provider"):
@@ -142,6 +235,7 @@ class TestEmsFromConfig:
                         "model_options": {},
                         "iterations": 1,
                     },
+                    "extract_events": EXTRACT_EVENTS_OPTS,
                 },
                 MagicMock(),
             )
@@ -154,13 +248,14 @@ class TestEmsFromConfig:
             Ems.from_config(
                 {
                     "type": "ems",
-                    "provider": "nope",
+                    "instruct": {"provider": "nope"},
                     "extract_tasks": {
                         "prompt": "p",
                         "model": "m",
                         "model_options": {},
                         "iterations": 1,
                     },
+                    "extract_events": EXTRACT_EVENTS_OPTS,
                 },
                 runtime,
             )
@@ -174,20 +269,48 @@ class TestEmsFromConfig:
             Ems.from_config(
                 {
                     "type": "ems",
-                    "provider": "text-only",
+                    "instruct": {"provider": "text-only"},
                     "extract_tasks": {
                         "prompt": "p",
                         "model": "m",
                         "model_options": {},
                         "iterations": 1,
                     },
+                    "extract_events": EXTRACT_EVENTS_OPTS,
                 },
                 runtime,
             )
 
     def test_from_config_invalid_options_raises(self):
         with pytest.raises(Exception):
-            Ems.from_config({"type": "ems", "provider": "x"}, MagicMock())
+            Ems.from_config({"type": "ems", "instruct": {"provider": "x"}}, MagicMock())
+
+    def test_from_config_resolves_prompt_macros(self):
+        runtime = MagicMock()
+        runtime.get_prompt.return_value = "resolved prompt text"
+        provider = MagicMock()
+        provider.instruct.return_value = MagicMock()
+        runtime.get_provider.return_value = provider
+
+        subsystem = Ems.from_config(
+            {
+                "type": "ems",
+                "instruct": {"provider": "test-provider"},
+                "extract_tasks": {
+                    "prompt": "prefix {PROMPT:mistral-small/extract_tasks} suffix",
+                    "model": "m",
+                    "model_options": {},
+                    "iterations": 1,
+                },
+                "extract_events": EXTRACT_EVENTS_OPTS,
+            },
+            runtime,
+        )
+        runtime.get_prompt.assert_called_with("mistral-small/extract_tasks")
+        assert (
+            subsystem._options.extract_tasks.prompt
+            == "prefix resolved prompt text suffix"
+        )
 
 
 class TestExtractTasks:
@@ -251,3 +374,274 @@ class TestExtractTasks:
         conv.metadata.ems = ems_meta
 
         assert ems.extract_tasks([make_turn()], ems_meta) == []
+
+    def test_passes_current_task_list_as_context(self):
+        instruct = self.make_instruct()
+        ems = Ems(make_ems_options(), instruct)
+        ems_meta = EMSMetadata(
+            task_list=[TaskListItem(description="existing", status="open")]
+        )
+
+        ems.extract_tasks([make_turn()], ems_meta)
+
+        context = instruct.run.call_args.kwargs["context"]
+        assert context is not None
+        assert "existing" in context
+        assert "task-list" in context
+
+    def test_returns_all_updates_in_call_order(self):
+        def run_toolbox(turns, instruction, **kwargs):
+            kwargs["tools"].call_tool(
+                "create_task",
+                {"description": "t1", "turn_id": "turn-a"},
+                kwargs["tool_context"],
+            )
+            kwargs["tools"].call_tool(
+                "update_task",
+                {"index": 0, "status": "started", "turn_id": "turn-b"},
+                kwargs["tool_context"],
+            )
+            kwargs["tools"].call_tool(
+                "update_task",
+                {"index": 0, "progress": "halfway", "turn_id": "turn-c"},
+                kwargs["tool_context"],
+            )
+            return Success(InstructResult(text="ok", messages=[], tool_calls=[]))
+
+        ems = Ems(make_ems_options(), self.make_instruct(side_effect=run_toolbox))
+        ems_meta = EMSMetadata(task_list=[])
+
+        updates = ems.extract_tasks([make_turn()], ems_meta)
+
+        # all three calls returned, in call order — no last-write-wins dedup
+        assert len(updates) == 3
+        assert updates[0].turn_ids == ["turn-a"]
+        assert updates[1].status == "started"
+        assert updates[1].turn_ids == ["turn-a", "turn-b"]
+        assert updates[2].progress == "halfway"
+        assert updates[2].turn_ids == ["turn-a", "turn-b", "turn-c"]
+
+
+class TestPreconsolidateTurns:
+    def test_merges_updates_and_events_in_chronological_order(self):
+        turns = [make_turn("a", "t1"), make_turn("b", "t2"), make_turn("c", "t3")]
+
+        def run_both(turns_arg, instruction, **kwargs):
+            if instruction == "extract tasks":
+                # model links the task to the *last* turn
+                kwargs["tools"].call_tool(
+                    "create_task",
+                    {"description": "late task", "turn_id": "t3"},
+                    kwargs["tool_context"],
+                )
+                return Success(InstructResult(text="ok", messages=[], tool_calls=[]))
+            assert instruction == "extract events"
+            # events reference earlier turns, extracted out of order
+            kwargs["tools"].call_tool(
+                "create_event",
+                {
+                    "type": "decision",
+                    "salience": "importance=high",
+                    "summary": "late event",
+                    "turn_ids": "t3",
+                },
+                kwargs["tool_context"],
+            )
+            kwargs["tools"].call_tool(
+                "create_event",
+                {
+                    "type": "correction",
+                    "salience": "novelty=moderate",
+                    "summary": "early event",
+                    "turn_ids": "t1",
+                },
+                kwargs["tool_context"],
+            )
+            # unresolvable id -> dropped, entry sorts last
+            kwargs["tools"].call_tool(
+                "create_event",
+                {
+                    "type": "mystery",
+                    "salience": "relevance=low",
+                    "summary": "unknown turn",
+                    "turn_ids": "ffffffff-ffff-ffff-ffff-ffffffffffff",
+                },
+                kwargs["tool_context"],
+            )
+            return Success(InstructResult(text="ok", messages=[], tool_calls=[]))
+
+        instruct = MagicMock()
+        instruct.run.side_effect = run_both
+        ems = Ems(make_ems_options(), instruct)
+        conv = Conversation()
+        conv.metadata.ems = EMSMetadata(task_list=[])
+        conv.episodes.append(Episode(turns=turns))
+
+        entries = ems.preconsolidate_turns(conv)
+
+        kinds = [(type(e).__name__, e.turn_ids) for e in entries]
+        assert kinds == [
+            ("EpisodicEvent", ["t1"]),
+            ("TaskListItem", ["t3"]),
+            ("EpisodicEvent", ["t3"]),
+            ("EpisodicEvent", []),
+        ]
+        # pointer advanced past all turns
+        assert conv.metadata.ems.consolidation_pointer == (len(conv.episodes) - 1, 3)
+        # events also stored in the metadata
+        assert len(conv.metadata.ems.events) == 3
+
+    def test_on_episode_archived_runs_consolidation(self):
+        def run_both(turns_arg, instruction, **kwargs):
+            if instruction == "extract tasks":
+                kwargs["tools"].call_tool(
+                    "create_task",
+                    {"description": "t", "turn_id": "t1"},
+                    kwargs["tool_context"],
+                )
+            else:
+                kwargs["tools"].call_tool(
+                    "create_event",
+                    {
+                        "type": "decision",
+                        "salience": "importance=high",
+                        "summary": "e",
+                        "turn_ids": "t1",
+                    },
+                    kwargs["tool_context"],
+                )
+            return Success(InstructResult(text="ok", messages=[], tool_calls=[]))
+
+        instruct = MagicMock()
+        instruct.run.side_effect = run_both
+        ems = Ems(make_ems_options(), instruct)
+        ems.consolidate_entries = MagicMock()
+        conv = Conversation()
+        conv.metadata.ems = EMSMetadata(task_list=[])
+        conv.episodes.append(Episode(turns=[make_turn("a", "t1")]))
+
+        ems.on_episode_archived(conv, conv.last_episode)
+
+        entries = ems.consolidate_entries.call_args.args[0]
+        assert [type(e).__name__ for e in entries] == ["TaskListItem", "EpisodicEvent"]
+
+
+class TestResolveTurnIds:
+    KNOWN = [
+        "11111111-1111-1111-1111-111111111111",
+        "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+    ]
+
+    def test_exact_match_passes_through(self):
+        assert resolve_turn_ids([self.KNOWN[0]], self.KNOWN) == [self.KNOWN[0]]
+
+    def test_small_typo_resolves_to_closest(self):
+        # one hex char off
+        typo = "11111111-1111-1111-1111-111111111112"
+        assert resolve_turn_ids([typo], self.KNOWN) == [self.KNOWN[0]]
+
+    def test_within_threshold_accepted(self):
+        # exactly 8 hex chars off -> still accepted
+        typo = "11111111-1111-1111-1111-111122222222"
+        assert resolve_turn_ids([typo], self.KNOWN) == [self.KNOWN[0]]
+
+    def test_beyond_threshold_dropped(self):
+        # 9+ chars off (and far from the other known id) -> dropped
+        garbage = "ffffffffffffffffffffffffffffffff"
+        assert resolve_turn_ids([garbage], self.KNOWN) == []
+
+    def test_abbreviated_id_dropped(self):
+        assert resolve_turn_ids(["11111111"], self.KNOWN) == []
+
+    def test_empty_and_whitespace_dropped(self):
+        assert resolve_turn_ids(["", "   "], self.KNOWN) == []
+
+    def test_empty_known_list_drops_everything(self):
+        assert resolve_turn_ids([self.KNOWN[0]], []) == []
+
+
+class TestExtractEvents:
+    def make_instruct(self, side_effect=None):
+        instruct = MagicMock()
+        if side_effect is not None:
+            instruct.run.side_effect = side_effect
+        else:
+            instruct.run.return_value = Success(
+                InstructResult(text="done", messages=[], tool_calls=[])
+            )
+        return instruct
+
+    def test_runs_instruct_with_event_toolbox_and_updates_context(self):
+        instruct = self.make_instruct()
+        ems = Ems(make_ems_options(), instruct)
+        ems_meta = EMSMetadata(task_list=[])
+        updates = [TaskListItem(description="did x", status="finished", turn_ids=["t1"])]
+
+        events = ems.extract_events([make_turn()], updates, ems_meta, iterations=4)
+
+        assert events == []
+        call = instruct.run.call_args
+        assert call.args[1] == "extract events"
+        assert call.kwargs["max_iterations"] == 4
+        context = call.kwargs["context"]
+        assert context is not None and "did x" in context and "task-updates" in context
+
+    def test_collects_events_and_appends_to_meta(self):
+        def run_toolbox(turns, instruction, **kwargs):
+            kwargs["tools"].call_tool(
+                "create_event",
+                {
+                    "type": "decision",
+                    "salience": "importance=high, novelty=low",
+                    "summary": "User chose mistral as provider",
+                    "turn_ids": "turn-a, turn-b",
+                },
+                kwargs["tool_context"],
+            )
+            return Success(InstructResult(text="ok", messages=[], tool_calls=[]))
+
+        ems = Ems(make_ems_options(), self.make_instruct(side_effect=run_toolbox))
+        ems_meta = EMSMetadata(task_list=[])
+
+        events = ems.extract_events([make_turn()], [], ems_meta)
+
+        assert len(events) == 1
+        event = events[0]
+        assert event.type == "decision"
+        assert event.salience == {"importance": "high", "novelty": "low"}
+        assert event.summary == "User chose mistral as provider"
+        assert event.turn_ids == ["turn-a", "turn-b"]
+        # appended to the metadata as well
+        assert ems_meta.events == events
+
+    def test_create_event_rejects_invalid_salience(self):
+        def run_toolbox(turns, instruction, **kwargs):
+            result = kwargs["tools"].call_tool(
+                "create_event",
+                {
+                    "type": "decision",
+                    "salience": "importance=huge",
+                    "summary": "s",
+                    "turn_ids": "t1",
+                },
+                kwargs["tool_context"],
+            )
+            assert "error" in str(result)
+            return Success(InstructResult(text="ok", messages=[], tool_calls=[]))
+
+        ems = Ems(make_ems_options(), self.make_instruct(side_effect=run_toolbox))
+        ems_meta = EMSMetadata(task_list=[])
+
+        events = ems.extract_events([make_turn()], [], ems_meta)
+
+        assert events == []
+        assert ems_meta.events == []
+
+    def test_instruct_failure_appends_nothing(self):
+        instruct = self.make_instruct()
+        instruct.run.return_value = Failure("endpoint down")
+        ems = Ems(make_ems_options(), instruct)
+        ems_meta = EMSMetadata(task_list=[])
+
+        assert ems.extract_events([make_turn()], [], ems_meta) == []
+        assert ems_meta.events == []

@@ -28,6 +28,8 @@ class TaskListItem(BaseModel):
     description: str
     status: TaskStatus
     progress: str | None = None
+    turn_ids: list[str] = Field(default_factory=list)
+    """Ids of the turns this item was created/updated from (EMS extraction)."""
     last_update: UtcDateTime = datetime.datetime.now()
 
     def update(self):
