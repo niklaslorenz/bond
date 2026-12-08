@@ -71,6 +71,13 @@ line_length = 88
 
 [tool.pytest.ini_options]
 testpaths = ["test"]
+# Slow integration tests (TUI tests boot a full Textual app per test) are
+# deselected by default. Run them explicitly with `-m slow`, or everything
+# with `-m "slow or not slow"` (a command-line -m overrides this addopts one).
+addopts = "-m 'not slow'"
+markers = [
+    "slow: heavy integration tests, deselected by default (see addopts)",
+]
 
 [tool.coverage.run]
 source = ["src/bond"]

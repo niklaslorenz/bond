@@ -10,6 +10,7 @@ disabled (or as `Text`/`Content` objects).
 
 import asyncio
 
+import pytest
 from textual.app import App
 from textual.widgets import Static
 
@@ -17,6 +18,9 @@ from bond.tui.widgets.chat_log import ChatLog, ChatMessage
 from bond.tui.widgets.confirmation_popup import ConfirmationPopup
 from bond.tui.widgets.conversation_selector_popup import ConversationSelectorPopup
 from bond.tui.widgets.skills_popup import SkillInfo, SkillsPopup
+
+# Each test boots a full Textual app via run_test() -> slow; skipped by default.
+pytestmark = pytest.mark.slow
 
 # Strings that look like (broken) markup or markdown but are plain text.
 ADVERSARIAL = [

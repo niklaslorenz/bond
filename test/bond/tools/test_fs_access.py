@@ -8,9 +8,12 @@ from returns.result import Failure, Success
 from bond.fs_access import (
     AccessMode,
     AuthorizedPath,
+    build_confirmation_prompt,
     classify,
+    hard_denied_reason,
     path_is_in_bond,
     path_is_in_git,
+    path_is_in_hard_denied_dir,
     request_fs_access,
     Denied,
     NeedsConfirmation,
@@ -439,3 +442,260 @@ class TestContextPropertyHooks:
         res = ctx.request_fs_access("f.txt", AccessMode.READ)
         assert isinstance(res, Success)
         assert isinstance(res.unwrap(), AuthorizedPath)
+
+
+# ---------------------------------------------------------------------------
+# Hard-denied helpers and classify() hard-denial branches
+# ---------------------------------------------------------------------------
+
+
+class TestHardDenied:
+    def test_path_is_in_hard_denied_dir(self):
+        assert path_is_in_hard_denied_dir(Path("/home/u/.ssh/id_rsa"))
+        assert path_is_in_hard_denied_dir(Path(".aws"))
+        assert not path_is_in_hard_denied_dir(Path("/home/u/ssh/id_rsa"))
+        assert not path_is_in_hard_denied_dir(Path("/x/.sshx"))
+
+    def test_hard_denied_reason_names_the_dir(self):
+        msg = hard_denied_reason(Path("/home/u/.ssh/id_rsa"))
+        assert "Permission denied" in msg
+        assert ".ssh" in msg
+
+    def test_classify_hard_denied_for_read_and_write(self, tmp_path: Path):
+        ctx = make_context(tmp_path, is_interactive=True)
+        for mode in (AccessMode.READ, AccessMode.WRITE):
+            grant = classify(ctx, tmp_path / ".ssh" / "key", mode)
+            assert isinstance(grant, Denied)
+            assert ".ssh" in grant.reason
+
+    def test_hard_denied_inside_managed_dir(self, tmp_path: Path):
+        persona = make_persona(tmp_path)
+        ctx = make_context(None, persona=persona)
+        grant = classify(ctx, tmp_path / "sandbox" / ".gnupg" / "x", AccessMode.READ)
+        assert isinstance(grant, Denied)
+        assert ".gnupg" in grant.reason
+
+    def test_persona_set_but_path_outside_managed_dirs_falls_through(
+        self, tmp_path: Path
+    ):
+        persona = make_persona(tmp_path)
+        ctx = make_context(tmp_path, persona=persona)
+        grant = classify(ctx, tmp_path / "f.txt", AccessMode.READ)
+        assert isinstance(grant, PreAuthorized)
+
+
+# ---------------------------------------------------------------------------
+# build_confirmation_prompt()
+# ---------------------------------------------------------------------------
+
+
+class TestBuildConfirmationPrompt:
+    def test_basic_prompt(self, tmp_path: Path):
+        p = build_confirmation_prompt(tmp_path, False, None)
+        assert str(tmp_path) in p
+        assert "lies outside of the current working directory" in p
+        assert "Do you want to grant access?" in p
+
+    def test_recursive_dir_mentions_recursion(self, tmp_path: Path):
+        p = build_confirmation_prompt(tmp_path, True, None)
+        assert "recursive" in p
+
+    def test_recursive_file_omits_recursion_note(self, tmp_path: Path):
+        f = tmp_path / "f.txt"
+        f.write_text("x", encoding="utf-8")
+        p = build_confirmation_prompt(f, True, None)
+        assert "The request is recursive" not in p
+
+    def test_purpose_is_included(self, tmp_path: Path):
+        p = build_confirmation_prompt(tmp_path, False, "because: patch x")
+        assert "because: patch x" in p
+
+    def test_custom_reason(self, tmp_path: Path):
+        p = build_confirmation_prompt(tmp_path, False, None, reason="is special")
+        assert "is special" in p
+
+
+# ---------------------------------------------------------------------------
+# AuthorizedPath error branches (OSError simulation via monkeypatched Path)
+# ---------------------------------------------------------------------------
+
+
+class TestAuthorizedPathErrors:
+    def test_stat_on_missing_file_fails(self, tmp_path: Path):
+        ctx = make_context(tmp_path)
+        ap = request_fs_access(ctx, "nope.txt", AccessMode.READ).unwrap()
+        res = ap.stat()
+        assert isinstance(res, Failure)
+        assert "cannot stat" in res.failure()
+
+    def test_readlink_success_and_failure(self, tmp_path: Path):
+        ctx = make_context(tmp_path)
+        target = tmp_path / "target.txt"
+        target.write_text("x", encoding="utf-8")
+        link = tmp_path / "link"
+        link.symlink_to(target)
+        ap = request_fs_access(ctx, "link", AccessMode.READ).unwrap()
+        assert ap.readlink().unwrap() == str(target)
+
+        ap_file = request_fs_access(ctx, "target.txt", AccessMode.READ).unwrap()
+        res = ap_file.readlink()
+        assert isinstance(res, Failure)
+        assert "cannot read symlink" in res.failure()
+
+    def test_read_text_oserror(self, tmp_path: Path, monkeypatch):
+        f = tmp_path / "f.txt"
+        f.write_text("x", encoding="utf-8")
+        ctx = make_context(tmp_path)
+        ap = request_fs_access(ctx, "f.txt", AccessMode.READ).unwrap()
+
+        def boom(self, *a, **k):
+            raise OSError("io error")
+
+        monkeypatch.setattr(Path, "read_text", boom)
+        res = ap.read_text()
+        assert isinstance(res, Failure)
+        assert "Error reading file" in res.failure()
+
+    def test_read_bytes_success(self, tmp_path: Path):
+        f = tmp_path / "f.txt"
+        f.write_bytes(b"data")
+        ctx = make_context(tmp_path)
+        ap = request_fs_access(ctx, "f.txt", AccessMode.READ).unwrap()
+        assert ap.read_bytes().unwrap() == b"data"
+
+    def test_read_bytes_on_directory_fails(self, tmp_path: Path):
+        ctx = make_context(tmp_path)
+        ap = request_fs_access(ctx, ".", AccessMode.READ).unwrap()
+        res = ap.read_bytes()
+        assert isinstance(res, Failure)
+        assert "not a file" in res.failure()
+
+    def test_read_bytes_gate_denied_on_nonrecursive_child(self, tmp_path: Path):
+        (tmp_path / "f.txt").write_bytes(b"x")
+        ctx = make_context(tmp_path)
+        root = request_fs_access(ctx, ".", AccessMode.READ, recursive=False).unwrap()
+        child = next(c for c in root.iterdir().unwrap() if c.path.name == "f.txt")
+        res = child.read_bytes()
+        assert isinstance(res, Failure)
+        assert "not recursive" in res.failure()
+
+    def test_read_bytes_oserror(self, tmp_path: Path, monkeypatch):
+        f = tmp_path / "f.txt"
+        f.write_bytes(b"x")
+        ctx = make_context(tmp_path)
+        ap = request_fs_access(ctx, "f.txt", AccessMode.READ).unwrap()
+
+        def boom(self, *a, **k):
+            raise OSError("io")
+
+        monkeypatch.setattr(Path, "read_bytes", boom)
+        res = ap.read_bytes()
+        assert isinstance(res, Failure)
+        assert "Error reading file" in res.failure()
+
+    def test_write_text_oserror(self, tmp_path: Path, monkeypatch):
+        (tmp_path / ".git").mkdir()
+        ctx = make_context(tmp_path)
+        ap = request_fs_access(ctx, "f.txt", AccessMode.WRITE).unwrap()
+
+        def boom(self, *a, **k):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(Path, "write_text", boom)
+        res = ap.write_text("x")
+        assert isinstance(res, Failure)
+        assert "Error writing file" in res.failure()
+
+    def test_unlink_gate_denied_on_read_grant(self, tmp_path: Path):
+        f = tmp_path / "f.txt"
+        f.write_text("x", encoding="utf-8")
+        ctx = make_context(tmp_path)
+        ap = request_fs_access(ctx, "f.txt", AccessMode.READ).unwrap()
+        res = ap.unlink()
+        assert isinstance(res, Failure)
+        assert "write access" in res.failure()
+        assert f.exists()
+
+    def test_unlink_oserror(self, tmp_path: Path, monkeypatch):
+        (tmp_path / ".git").mkdir()
+        f = tmp_path / "f.txt"
+        f.write_text("x", encoding="utf-8")
+        ctx = make_context(tmp_path)
+        ap = request_fs_access(ctx, "f.txt", AccessMode.WRITE).unwrap()
+
+        def boom(self, *a, **k):
+            raise OSError("busy")
+
+        monkeypatch.setattr(Path, "unlink", boom)
+        res = ap.unlink()
+        assert isinstance(res, Failure)
+        assert "Error removing file" in res.failure()
+
+    def test_iterdir_gate_denied_on_nonrecursive_child(self, tmp_path: Path):
+        (tmp_path / "sub").mkdir()
+        ctx = make_context(tmp_path)
+        root = request_fs_access(ctx, ".", AccessMode.READ, recursive=False).unwrap()
+        sub = next(c for c in root.iterdir().unwrap() if c.path.name == "sub")
+        res = sub.iterdir()
+        assert isinstance(res, Failure)
+        assert "not recursive" in res.failure()
+
+    def test_iterdir_oserror(self, tmp_path: Path, monkeypatch):
+        ctx = make_context(tmp_path)
+        ap = request_fs_access(ctx, ".", AccessMode.READ, recursive=True).unwrap()
+
+        def boom(self, *a, **k):
+            raise OSError("perm")
+
+        monkeypatch.setattr(Path, "iterdir", boom)
+        res = ap.iterdir()
+        assert isinstance(res, Failure)
+        assert "cannot read directory" in res.failure()
+
+    def test_is_dir_no_follow_symlink(self, tmp_path: Path):
+        target = tmp_path / "d"
+        target.mkdir()
+        link = tmp_path / "l"
+        link.symlink_to(target)
+        ctx = make_context(tmp_path)
+        ap = request_fs_access(ctx, "l", AccessMode.READ).unwrap()
+        assert ap.is_dir()
+        assert not ap.is_dir(follow_symlinks=False)
+
+    def test_child_success(self, tmp_path: Path):
+        ctx = make_context(tmp_path)
+        root = request_fs_access(ctx, ".", AccessMode.READ, recursive=True).unwrap()
+        res = root.child("sub/f.txt")
+        assert isinstance(res, Success)
+        child = res.unwrap()
+        assert child.path == tmp_path / "sub" / "f.txt"
+        assert not child.is_root
+        assert child.recursive
+
+    def test_child_on_file_fails(self, tmp_path: Path):
+        f = tmp_path / "f.txt"
+        f.write_text("x", encoding="utf-8")
+        ctx = make_context(tmp_path)
+        ap = request_fs_access(ctx, "f.txt", AccessMode.READ).unwrap()
+        res = ap.child("x")
+        assert isinstance(res, Failure)
+        assert "not a directory" in res.failure()
+
+    def test_child_hard_denied(self, tmp_path: Path):
+        ap = AuthorizedPath(
+            path=tmp_path / ".ssh", mode=AccessMode.READ, recursive=True
+        )
+        res = ap.child("id_rsa")
+        assert isinstance(res, Failure)
+        assert ".ssh" in res.failure()
+
+    def test_gate_hard_denied_even_with_recursive_grant(self, tmp_path: Path):
+        # a recursive grant must not reach into hard-denied dirs via _gate
+        ssh = tmp_path / ".ssh"
+        ssh.mkdir()
+        key = ssh / "id_rsa"
+        key.write_text("secret", encoding="utf-8")
+        ap = AuthorizedPath(path=key, mode=AccessMode.READ, recursive=True)
+        res = ap.read_text()
+        assert isinstance(res, Failure)
+        assert ".ssh" in res.failure()

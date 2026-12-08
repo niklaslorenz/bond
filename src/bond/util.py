@@ -69,12 +69,12 @@ def http_retry_loop(
         else:
             http_logger.error(f"http error {response.status_code}:\n{response.text}")
             response.raise_for_status()
-            raise RuntimeError("Unreachable")
+            raise RuntimeError("Unreachable")  # pragma: no cover
     http_logger.error(
         f"http error {response.status_code} (max retries exceeded):\n{response.text}"
     )
     response.raise_for_status()
-    raise RuntimeError("Unreachable")
+    raise RuntimeError("Unreachable")  # pragma: no cover
 
 
 def resolve_api_key(api_key_raw: str) -> str:

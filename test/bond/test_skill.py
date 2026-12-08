@@ -17,6 +17,8 @@ from bond.runtime import (
 )
 from bond.skill import (
     Skill,
+    _discover_tool_files,
+    _import_tool_module,
     _parse_skill_md,
     effective_active_skills,
     effective_available_skills,
@@ -104,6 +106,48 @@ class TestParseSkillMd:
         text = "---\nname: x\n---\nsome text\n---\nmore text\n"
         _, _, instructions = _parse_skill_md(text, fallback_name="fallback")
         assert instructions == "some text\n---\nmore text"
+
+    def test_non_key_value_lines_in_frontmatter_are_skipped(self):
+        # comments / blank lines inside the frontmatter block must not break parsing
+        text = "---\n# a comment\n\nname: x\ndescription: d\n- not kv\n---\nbody\n"
+        name, description, instructions = _parse_skill_md(text, fallback_name="fallback")
+        assert name == "x"
+        assert description == "d"
+        assert instructions == "body"
+
+    def test_frontmatter_name_empty_falls_back(self):
+        text = '---\nname:\ndescription: d\n---\nbody\n'
+        name, description, _ = _parse_skill_md(text, fallback_name="dir-name")
+        assert name == "dir-name"
+        assert description == "d"
+
+
+class TestSkillLoadFrom:
+    def test_missing_skill_md_returns_failure(self, tmp_path: Path):
+        result = Skill.load_from(tmp_path, "x")
+        assert isinstance(result, Failure)
+        assert "SKILL.md" in result.failure()
+
+    def test_loads_from_disk(self, tmp_path: Path):
+        (tmp_path / "SKILL.md").write_text(
+            "---\nname: n\ndescription: d\n---\nDo things.\n", encoding="utf-8"
+        )
+        result = Skill.load_from(tmp_path, "dir-name")
+        assert isinstance(result, Success)
+        skill = result.unwrap()
+        assert skill.name == "n"
+        assert skill.description == "d"
+        assert skill.instructions == "Do things."
+        assert skill.path == tmp_path
+
+
+class TestSkillToolsetsProperty:
+    def test_no_path_yields_no_toolsets(self):
+        assert Skill(name="x").toolsets == []
+
+    def test_toolsets_are_cached_on_the_instance(self, tmp_path: Path):
+        skill = Skill(name="x", path=tmp_path)  # no tools/ dir -> empty
+        assert skill.toolsets is skill.toolsets
 
 
 # ---------------------------------------------------------------------------
@@ -483,6 +527,55 @@ class TestPruneActiveSkills:
 # ---------------------------------------------------------------------------
 # Conversation serialization with skill fields
 # ---------------------------------------------------------------------------
+
+
+class TestDiscoverToolFiles:
+    def test_missing_dir_returns_empty(self, tmp_path: Path):
+        assert _discover_tool_files(tmp_path / "nope") == []
+
+    def test_filters_to_tool_file_names(self, tmp_path: Path):
+        tools = tmp_path / "tools"
+        tools.mkdir()
+        for name in ["tool_a.py", "my_tools.py", "x_tool.py", "helper.py", "tool_b.txt"]:
+            (tools / name).write_text("", encoding="utf-8")
+        found = [f.name for f in _discover_tool_files(tools)]
+        assert found == ["my_tools.py", "tool_a.py", "x_tool.py"]  # sorted
+
+    def test_oserror_during_scan_returns_empty(self, tmp_path: Path, monkeypatch):
+        tools = tmp_path / "tools"
+        tools.mkdir()
+
+        def boom(self, pattern):
+            raise OSError("disk gone")
+
+        monkeypatch.setattr(Path, "glob", boom)
+        assert _discover_tool_files(tools) == []
+
+
+class TestImportToolModule:
+    def test_spec_creation_failure_returns_none(self, tmp_path: Path, monkeypatch):
+        import importlib.util
+
+        f = tmp_path / "tool_x.py"
+        f.write_text("EXPORT_TOOLSETS = []", encoding="utf-8")
+        monkeypatch.setattr(
+            importlib.util, "spec_from_file_location", lambda *a, **k: None
+        )
+        assert _import_tool_module("s", f) is None
+
+    def test_keyboard_interrupt_propagates(self, tmp_path: Path):
+        f = tmp_path / "tool_x.py"
+        f.write_text("raise KeyboardInterrupt", encoding="utf-8")
+        with pytest.raises(KeyboardInterrupt):
+            _import_tool_module("s", f)
+
+    def test_broken_module_returns_none_and_is_deregistered(self, tmp_path: Path):
+        import sys
+
+        f = tmp_path / "tool_x.py"
+        f.write_text("raise ValueError('boom')", encoding="utf-8")
+        assert _import_tool_module("s", f) is None
+        assert "bond_skilltool_s_tool_x" not in sys.modules
 
 
 class TestConversationSkillFieldsSerialization:

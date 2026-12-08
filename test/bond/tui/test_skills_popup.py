@@ -2,10 +2,14 @@
 
 import asyncio
 
+import pytest
 from returns.result import Success
 from textual.app import App
 
 from bond.tui.widgets.skills_popup import SkillInfo, SkillsPopup, SkillsPopupResult
+
+# Each test boots a full Textual app via run_test() -> slow; skipped by default.
+pytestmark = pytest.mark.slow
 
 SKILLS = [
     SkillInfo(name="pdf", description="PDF tools"),

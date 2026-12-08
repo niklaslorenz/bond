@@ -109,15 +109,6 @@ def _parse_skill_md(text: str, fallback_name: str) -> tuple[str, str, str]:
     return name, description, instructions.strip("\r\n")
 
 
-def render_skill_md(skill: Skill) -> str:
-    """Render a :class:`Skill` back to SKILL.md format (frontmatter + instructions)."""
-    lines = ["---", f"name: {skill.name}"]
-    if skill.description:
-        lines.append(f"description: {skill.description}")
-    lines.append("---")
-    return "\n".join(lines) + "\n" + skill.instructions
-
-
 def effective_available_skills(
     conversation: Conversation | None = None,
     persona: Persona | PersonaConfig | None = None,
