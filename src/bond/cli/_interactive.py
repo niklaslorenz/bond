@@ -21,7 +21,7 @@ from bond.conversation.types import (
     UserConversationMessage,
     UserMessage,
 )
-from bond.environment.std_async_event_handler import StdAsyncEventHandler
+from bond.cli.std_async_event_handler import StdAsyncEventHandler
 from bond.runtime import BondRuntime
 from bond.tools.tool import ToolCallContext
 

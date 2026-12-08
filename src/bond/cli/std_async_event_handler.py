@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import sys
 
 from bond.behaviours.async_turn_event import (
@@ -21,7 +22,7 @@ from bond.conversation.types import (
     UserConversationMessage,
 )
 
-from . import logger
+logger = logging.getLogger(__name__)
 
 
 def _split_content(
