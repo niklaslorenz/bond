@@ -22,11 +22,9 @@ from bond.subsystems.ems.system import (
     Ems,
     EmsOptions,
     EmsSystemMessageMetadata,
-    TaskUpdatesMetadata,
     resolve_turn_ids,
 )
-from bond.subsystems.ems.task_list_item import TaskListItem
-from bond.subsystems.ems.types import EMSMetadata, EpisodicEvent
+from bond.subsystems.ems.types import EMSMetadata, EpisodicEvent, TaskListItem
 
 
 def make_turn(text: str = "hi", turn_id: str | None = None) -> Turn:
@@ -115,7 +113,9 @@ class TestEpisodicEvent:
             turn_ids=["t1", "t2"],
         )
         meta.events.append(ev)
-        assert EMSMetadata.model_validate(meta.model_dump(mode="json")).events[0].turn_ids == [
+        assert EMSMetadata.model_validate(meta.model_dump(mode="json")).events[
+            0
+        ].turn_ids == [
             "t1",
             "t2",
         ]
@@ -126,7 +126,9 @@ class TestTaskListItemTurnIds:
         item = TaskListItem(description="d", status="open")
         assert item.turn_ids == []
         item.turn_ids.append("t1")
-        assert TaskListItem.model_validate(item.model_dump(mode="json")).turn_ids == ["t1"]
+        assert TaskListItem.model_validate(item.model_dump(mode="json")).turn_ids == [
+            "t1"
+        ]
 
 
 class TestEmsMetadata:
@@ -147,14 +149,16 @@ class TestEmsMetadata:
         assert make_subsystem().get_system_message_metadata(conv) is None
 
     def test_task_list_returns_metadata(self):
-        conv = make_conversation_with_task_list([("Task 1", "open"), ("Task 2", "finished")])
+        conv = make_conversation_with_task_list(
+            [("Task 1", "open"), ("Task 2", "finished")]
+        )
         md = make_subsystem().get_system_message_metadata(conv)
         assert isinstance(md, EmsSystemMessageMetadata)
         assert md.title == "task-list"
         assert md.source == "self-maintained"
         assert md.trust_level == "imperfect"
-        assert [t.description for t in md.task_list] == ["Task 1", "Task 2"]
-        assert [t.status for t in md.task_list] == ["open", "finished"]
+        assert [t.description for t in md.content] == ["Task 1", "Task 2"]
+        assert [t.status for t in md.content] == ["open", "finished"]
 
     def test_metadata_payload_serializes_to_expected_xml_shape(self):
         """The raw payload must survive model_dump(mode="json") for the builder."""
@@ -162,11 +166,11 @@ class TestEmsMetadata:
         md = make_subsystem().get_system_message_metadata(conv)
         assert md is not None
         payload = md.model_dump(mode="json", exclude={"title", "source", "trust_level"})
-        assert set(payload.keys()) == {"task_list"}
-        assert payload["task_list"][0]["description"] == "Task 1"
-        assert payload["task_list"][0]["status"] == "open"
-        assert "last_update" in payload["task_list"][0]
-        assert "id" in payload["task_list"][0]
+        assert set(payload.keys()) == {"content"}
+        assert payload["content"][0]["description"] == "Task 1"
+        assert payload["content"][0]["status"] == "open"
+        assert "last_update" in payload["content"][0]
+        assert "id" in payload["content"][0]
 
 
 class TestEmsFromConfig:
@@ -356,7 +360,9 @@ class TestExtractTasks:
 
         assert ems.extract_tasks([make_turn()], ems_meta) == []
 
-    def test_passes_current_task_list_as_context(self):
+    def test_passes_context_blocks_through_unchanged(self):
+        """extract_tasks adds no blocks itself — the task-list block is assembled
+        by extract_entries; without context_blocks the instruct context is None."""
         instruct = self.make_instruct()
         ems = Ems(make_ems_options(), instruct)
         ems_meta = EMSMetadata(
@@ -365,12 +371,7 @@ class TestExtractTasks:
 
         ems.extract_tasks([make_turn()], ems_meta)
 
-        context = instruct.run.call_args.kwargs["context"]
-        assert context is not None and len(context) == 1
-        block = context[0]
-        assert isinstance(block, EmsSystemMessageMetadata)
-        assert block.title == "task-list"
-        assert block.task_list[0].description == "existing"
+        assert instruct.run.call_args.kwargs["context"] is None
 
     def test_returns_all_updates_in_call_order(self):
         def run_toolbox(turns, instruction, **kwargs):
@@ -460,7 +461,7 @@ class TestPreconsolidateTurns:
         conv.metadata.ems = EMSMetadata(task_list=[])
         conv.episodes.append(Episode(turns=turns))
 
-        entries = ems.preconsolidate_turns(conv)
+        entries = ems.extract_entries(conv)
 
         kinds = [(type(e).__name__, e.turn_ids) for e in entries]
         assert kinds == [
@@ -473,6 +474,59 @@ class TestPreconsolidateTurns:
         assert conv.metadata.ems.consolidation_pointer == (len(conv.episodes) - 1, 3)
         # events also stored in the metadata
         assert len(conv.metadata.ems.events) == 3
+
+    def test_consolidated_turns_marked_by_history_ids_context_block(self):
+        """EMS runs mid-episode after an archive: fresh turns span episodes from
+        the pointer; the already-consolidated turn (t1) is prepended to the
+        turn list as history, and its id is communicated via a history-turns
+        context block (not by counting turns in the instruction)."""
+        conv = Conversation()
+        conv.episodes  # empty episode 0
+        conv.episodes.append(
+            Episode(
+                turns=[make_turn("a", "t1"), make_turn("b", "t2")],
+                prefix_summary="old summary",
+            )
+        )
+        conv.episodes.append(
+            Episode(turns=[make_turn("c", "t3")], prefix_summary="new prefix")
+        )
+        conv.metadata.ems = EMSMetadata(task_list=[], consolidation_pointer=(1, 1))
+
+        seen: list[tuple[str, object, list[str]]] = []
+
+        def run_both(turns_arg, instruction, **kwargs):
+            seen.append(
+                (instruction, kwargs.get("context"), [t.turn_id for t in turns_arg])
+            )
+            return Success(InstructResult(text="ok", messages=[], tool_calls=[]))
+
+        instruct = MagicMock()
+        instruct.run.side_effect = run_both
+        ems = Ems(make_ems_options(), instruct)
+        ems.extract_entries(conv)
+
+        # turn list = history (t1) + fresh turns spanning episodes (t2, t3)
+        assert seen[0][2] == ["t1", "t2", "t3"]
+        assert seen[1][2] == ["t1", "t2", "t3"]
+        # extract_entries appends the task-list block to the tasks call and the
+        # extracted-task-updates block to the events call, after the history blocks
+        assert [b.title for b in seen[0][1]] == [
+            "previous-context",
+            "history-turns",
+            "task-list",
+        ]
+        assert [b.title for b in seen[1][1]] == [
+            "previous-context",
+            "history-turns",
+            "extracted-task-updates",
+        ]
+        for instruction, blocks, _ in seen:
+            assert blocks[0].text == "old summary"  # prefix of the FIRST episode
+            assert blocks[1].history_turn_ids == ["t1"]  # explicit history ids
+            assert "already processed" in blocks[1].description  # model-facing tag
+            # no counting note in the instruction — the block carries the info
+            assert instruction == "extract tasks" or instruction == "extract events"
 
     def test_on_episode_archived_runs_consolidation(self):
         def run_both(turns_arg, instruction, **kwargs):
@@ -558,9 +612,19 @@ class TestExtractEvents:
         instruct = self.make_instruct()
         ems = Ems(make_ems_options(), instruct)
         ems_meta = EMSMetadata(task_list=[])
-        updates = [TaskListItem(description="did x", status="finished", turn_ids=["t1"])]
+        updates = [
+            TaskListItem(description="did x", status="finished", turn_ids=["t1"])
+        ]
+        updates_block = EmsSystemMessageMetadata(
+            title="extracted-task-updates",
+            source="self-maintained",
+            trust_level="imperfect",
+            content=updates,
+        )
 
-        events = ems.extract_events([make_turn()], updates, ems_meta, iterations=4)
+        events = ems.extract_events(
+            [make_turn()], ems_meta, iterations=4, context_blocks=[updates_block]
+        )
 
         assert events == []
         call = instruct.run.call_args
@@ -569,9 +633,9 @@ class TestExtractEvents:
         context = call.kwargs["context"]
         assert context is not None and len(context) == 1
         block = context[0]
-        assert isinstance(block, TaskUpdatesMetadata)
-        assert block.title == "task-updates"
-        assert block.task_updates[0].description == "did x"
+        assert isinstance(block, EmsSystemMessageMetadata)
+        assert block.title == "extracted-task-updates"
+        assert block.content[0].description == "did x"
 
     def test_collects_events_and_appends_to_meta(self):
         def run_toolbox(turns, instruction, **kwargs):
@@ -590,7 +654,7 @@ class TestExtractEvents:
         ems = Ems(make_ems_options(), self.make_instruct(side_effect=run_toolbox))
         ems_meta = EMSMetadata(task_list=[])
 
-        events = ems.extract_events([make_turn()], [], ems_meta)
+        events = ems.extract_events([make_turn()], ems_meta)
 
         assert len(events) == 1
         event = events[0]
@@ -619,7 +683,7 @@ class TestExtractEvents:
         ems = Ems(make_ems_options(), self.make_instruct(side_effect=run_toolbox))
         ems_meta = EMSMetadata(task_list=[])
 
-        events = ems.extract_events([make_turn()], [], ems_meta)
+        events = ems.extract_events([make_turn()], ems_meta)
 
         assert events == []
         assert ems_meta.events == []
@@ -630,5 +694,5 @@ class TestExtractEvents:
         ems = Ems(make_ems_options(), instruct)
         ems_meta = EMSMetadata(task_list=[])
 
-        assert ems.extract_events([make_turn()], [], ems_meta) == []
+        assert ems.extract_events([make_turn()], ems_meta) == []
         assert ems_meta.events == []

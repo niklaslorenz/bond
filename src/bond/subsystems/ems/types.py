@@ -1,50 +1,65 @@
-import datetime
-from typing import Literal
-from uuid import uuid4
+from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from dataclasses import dataclass, field
 
-from bond.subsystems.ems.task_list_item import TaskListItem
-from bond.util import UtcDateTime
+from pydantic import Field
 
-SalienceTag = Literal["high", "moderate", "low", "none"]
-"""Descriptive salience level for one aspect of an event."""
+from bond.capabilities.types import SystemMessageMetadata
+from bond.subsystems.ems.conversation_metadata import (
+    EMSMetadata,
+    EpisodicEvent,
+    SalienceAspect,
+    SalienceTag,
+    TaskListItem,
+    TaskStatus,
+)
 
-SalienceAspect = Literal[
-    "importance",  # how much this matters for goals / future decisions
-    "unexpectedness",  # how surprising / out-of-pattern this was
-    "emotional",  # emotional charge involved
-    "novelty",  # how new / not-seen-before this is
-    "relevance",  # relevance to the current task / context
+__all__ = [
+    "EMSMetadata",
+    "EmsEntry",
+    "EmsSystemMessageMetadata",
+    "EpisodicEvent",
+    "EventListContext",
+    "SalienceAspect",
+    "SalienceTag",
+    "TaskListContext",
+    "TaskListItem",
+    "TaskStatus",
 ]
-"""Allowed salience aspects. Fixed set so two events can be compared
-procedurally (no LLM needed to interpret free-form categories); the dict on
-an event only stores the aspects that apply, not all of them."""
 
 
-class EpisodicEvent(BaseModel):
-    """A salient thing that happened during a conversation.
-
-    Extracted from turns by the EMS subsystem's ``extract_events`` loop.
-    ``turn_ids`` links the event to the turns it was extracted from, so the
-    temporal order of entries can be reconstructed by sorting on turn
-    position. ``salience`` is a vector of aspect → tag pairs (e.g.
-    ``{"importance": "high", "unexpectedness": "low"}``) recording *why* the
-    event caught attention; ``type`` is a free-form model-chosen category
-    (decision, correction, tool-use, ...).
-    """
-
-    id: str = Field(default_factory=lambda: str(uuid4()))
-    type: str
-    salience: dict[SalienceAspect, SalienceTag]
-    summary: str
-    turn_ids: list[str] = Field(default_factory=list)
-    created_at: UtcDateTime = Field(default_factory=datetime.datetime.now)
+@dataclass
+class TaskListContext:
+    current_task_list: list[TaskListItem]
+    updates: list[TaskListItem]
 
 
-class EMSMetadata(BaseModel):
-    consolidation_pointer: tuple[int, int] | None = None
-    """Points towards the first not consolidated message"""
-    task_list: list[TaskListItem] = Field(default_factory=list)
-    events: list[EpisodicEvent] = Field(default_factory=list)
-    """Events extracted from not-yet-consolidated turns (pre-consolidation)."""
+@dataclass
+class EventListContext:
+    events: list[EpisodicEvent] = field(default_factory=list)
+
+
+EmsEntry = TaskListItem | EpisodicEvent
+
+
+class EmsSystemMessageMetadata(SystemMessageMetadata):
+    content: list[TaskListItem] = Field(default_factory=list)
+
+    @classmethod
+    def create(cls, task_list: list[TaskListItem]) -> "EmsSystemMessageMetadata":
+        return cls(
+            title="task-list",
+            source="self-maintained",
+            trust_level="imperfect",
+            content=task_list,
+        )
+
+
+class HistoryTurnsMetadata(SystemMessageMetadata):
+    description: str = (
+        "Ids of turns that were already processed by the EMS and consolidated "
+        "into the task list / event log. They appear at the start of the "
+        "conversation for context only: do NOT extract new tasks or events "
+        "from them and do NOT reference them via turn_id(s)."
+    )
+    history_turn_ids: list[str] = Field(default_factory=list)

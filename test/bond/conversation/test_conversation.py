@@ -17,6 +17,8 @@ from bond.conversation.types import (
     UserConversationMessage,
     UserMessage,
 )
+from bond.subsystems.ems.conversation_metadata import EMSMetadata
+from bond.subsystems.ems.util import get_fresh_turns
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -419,6 +421,100 @@ class TestConversationArchiveTurns:
         finished = conv.archive_turns(1, "Summary", "Prefix")
 
         assert finished.episode_id == original_id
+
+    def test_archive_translates_ems_pointer_into_split_episode(self):
+        conv = Conversation()
+        for i in range(5):
+            conv.add_turn(make_turn(str(i)))
+        conv.metadata.ems = EMSMetadata(consolidation_pointer=(0, 3))
+
+        conv.archive_turns(2, "Summary", "Prefix")
+
+        # new episode holds old turns[2:]; pointer turn 3 -> new turn 1
+        assert conv.metadata.ems.consolidation_pointer == (1, 1)
+
+    def test_archive_keeps_pointer_when_it_points_into_archived_turns(self):
+        """cons_tn < num_turns: pointer stays on the finished episode; the
+        unconsolidated archived turns (pointer..num_turns) are still returned
+        as fresh — now spanning into the finished episode — plus all turns of
+        later episodes."""
+        conv = Conversation()
+        turns = [make_turn(str(i)) for i in range(5)]
+        for t in turns:
+            conv.add_turn(t)
+        conv.metadata.ems = EMSMetadata(consolidation_pointer=(0, 1))
+
+        conv.archive_turns(3, "Summary", "Prefix")
+
+        assert conv.metadata.ems.consolidation_pointer == (0, 1)
+        fresh = get_fresh_turns(conv)
+        assert fresh.turns == turns[1:]  # archived turns 1-2 + remaining 3-4
+        assert fresh.consolidated_turns == turns[:1]
+
+    def test_archive_leaves_ems_pointer_in_other_episode_untouched(self):
+        conv = Conversation()
+        conv.add_turn(make_turn("0"))
+        conv.archive_turns(1, "Summary", "Prefix")  # episode 0 finished, ep 1 active
+        for i in range(3):
+            conv.add_turn(make_turn(str(i)))
+        # pointer into the finished episode 0 (e.g. stale) must not be rewritten
+        conv.metadata.ems = EMSMetadata(consolidation_pointer=(0, 1))
+
+        conv.archive_turns(1, "Summary2", "Prefix2")
+
+        assert conv.metadata.ems.consolidation_pointer == (0, 1)
+
+    def test_archive_without_ems_metadata_does_not_crash(self):
+        conv = Conversation()
+        conv.add_turn(make_turn("1"))
+        conv.archive_turns(1, "Summary", "Prefix")  # metadata.ems is None
+        assert conv.metadata.ems is None
+
+    def test_no_double_extraction_after_archive(self):
+        """Consolidate mid-episode, archive, then get_fresh_turns must return
+        only the not-yet-consolidated turns (not the archived ones again)."""
+        conv = Conversation()
+        turns = [make_turn(str(i)) for i in range(5)]
+        for t in turns:
+            conv.add_turn(t)
+        conv.metadata.ems = EMSMetadata(consolidation_pointer=(0, 3))
+
+        conv.archive_turns(2, "Summary", "Prefix")
+
+        fresh = get_fresh_turns(conv)
+        assert fresh.turns == turns[3:]  # turns 0-1 archived, 2 was never fresh
+
+    def test_get_fresh_turns_spans_episodes_from_pointer(self):
+        """Pointer in a finished episode: fresh turns span all episodes from the
+        pointer onward; prefix summary / consolidated turns come from the first
+        episode the turns are taken from."""
+        conv = Conversation()
+        t = [make_turn(str(i)) for i in range(4)]
+        conv.episodes  # ensure cache exists (creates empty episode 0)
+        conv.episodes.append(
+            Episode(turns=t[:2], prefix_summary="p0", episode_summary="s")
+        )
+        conv.episodes.append(Episode(turns=t[2:], prefix_summary="p1"))
+        conv.metadata.ems = EMSMetadata(consolidation_pointer=(1, 1))
+
+        fresh = get_fresh_turns(conv)
+
+        assert fresh.turns == t[1:]
+        assert fresh.prefix_summary == "p0"
+        assert fresh.consolidated_turns == t[:1]
+
+    def test_get_fresh_turns_clamps_stale_pointer_to_last_episode(self):
+        conv = Conversation()
+        t = [make_turn(str(i)) for i in range(3)]
+        conv.episodes  # empty episode 0
+        conv.episodes.append(Episode(turns=t))
+        conv.metadata.ems = EMSMetadata(consolidation_pointer=(99, 0))
+
+        fresh = get_fresh_turns(conv)
+
+        assert fresh.turns == t
+        assert fresh.prefix_summary is None
+        assert fresh.consolidated_turns == []
 
 
 # ---------------------------------------------------------------------------

@@ -5,7 +5,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, Field, field_serializer, field_validator
 
-from bond.subsystems.ems.types import EMSMetadata
+from bond.subsystems.ems.conversation_metadata import EMSMetadata
 from bond.util import UtcDateTime
 
 

@@ -183,6 +183,12 @@ class Conversation(BaseModel):
         )
         self.episodes.append(new_episode)
 
+        ems = self.metadata.ems
+        if ems is not None and ems.consolidation_pointer is not None:
+            cons_ep, cons_tn = ems.consolidation_pointer
+            if cons_ep == len(self.episodes) - 2 and num_turns <= cons_tn:
+                ems.consolidation_pointer = (cons_ep + 1, cons_tn - num_turns)
+
         return finished
 
     # TODO: unreviewed
