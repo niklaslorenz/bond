@@ -11,7 +11,6 @@ from bond.conversation.types import (
     Episode,
     Turn,
 )
-from bond.conversation.working_set import WorkingSet
 
 logger = logging.getLogger(__name__)
 
@@ -30,7 +29,6 @@ class Conversation(BaseModel):
 
     name: str | None = None
     persona: str | None = None
-    working_set: WorkingSet | None = None
     available_skills: list[str] | None = None
     active_skills: list[str] | None = None
     """Active skills for this conversation.

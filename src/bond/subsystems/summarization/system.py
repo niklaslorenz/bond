@@ -144,7 +144,5 @@ class Summarization(Subsystem):
         if summary == "":
             return Failure("Summarization returned empty text")
 
-        if conversation.working_set is not None:
-            conversation.working_set.update()
         conversation.archive_turns(n_summarized_turns, "", summary)
         return Success(n_summarized_turns)

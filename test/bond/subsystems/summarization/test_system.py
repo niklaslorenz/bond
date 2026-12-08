@@ -214,21 +214,6 @@ class TestSummarizeEpisode:
         assert block.title == "previous-context"
         assert block.text == "older summary"
 
-    def test_working_set_updated_on_success(self):
-        instruct = MockInstruct()
-        conv = make_conversation(3, tokens=999)
-        conv.working_set = MagicMock()
-        make_subsystem(instruct).summarize_episode(conv, force=True)
-        conv.working_set.update.assert_called_once()
-
-    def test_working_set_not_updated_on_failure(self):
-        instruct = MockInstruct([Failure("nope")])
-        conv = make_conversation(3, tokens=999)
-        conv.working_set = MagicMock()
-        make_subsystem(instruct).summarize_episode(conv, force=True)
-        conv.working_set.update.assert_not_called()
-
-
 class TestHooks:
     def test_on_turn_completed_summarizes_when_threshold_met(self):
         instruct = MockInstruct()

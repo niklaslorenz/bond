@@ -2,7 +2,7 @@
 
 The blocks defined here carry the structured payload for the conversation
 features that used to be rendered by ``DefaultSystemMessageBuilder`` itself
-(working set, available/active skills, managed directories, prefix summary).
+(available/active skills, managed directories, prefix summary).
 :func:`extract_conversation_metadata` assembles them — together with subsystem
 metadata — in the section order the system prompt has always used.
 """
@@ -57,7 +57,7 @@ def extract_conversation_metadata(
     """Assemble the full metadata list for a generate call.
 
     Order (matching the historical section order of the system prompt):
-    working set (off), subsystem blocks, available skills, active skills,
+    subsystem blocks, available skills, active skills,
     managed directories, previous-context prefix summary.
     """
     blocks: list[SystemMessageMetadata] = []

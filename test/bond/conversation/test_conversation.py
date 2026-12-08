@@ -17,7 +17,6 @@ from bond.conversation.types import (
     UserConversationMessage,
     UserMessage,
 )
-from bond.conversation.working_set import WorkingSet
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -78,7 +77,6 @@ class TestConversationCreation:
         conv = Conversation()
         assert conv.name is None
         assert conv.persona is None
-        assert conv.working_set is None
         assert isinstance(conv.metadata, ConversationMetadata)
 
     def test_creation_with_name(self):
@@ -88,11 +86,6 @@ class TestConversationCreation:
     def test_creation_with_persona(self):
         conv = Conversation(persona="helpful_assistant")
         assert conv.persona == "helpful_assistant"
-
-    def test_creation_with_working_set(self):
-        ws = WorkingSet()
-        conv = Conversation(working_set=ws)
-        assert conv.working_set is ws
 
     def test_creation_with_metadata(self):
         meta = ConversationMetadata(mistral_cache_key="abc123")

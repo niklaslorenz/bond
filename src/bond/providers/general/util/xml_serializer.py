@@ -6,8 +6,7 @@ into ``<content>`` sections of the system message.
 Rules:
 - dict keys become tag names, sanitized via :func:`sanitize_tag_name`
   (``snake_case`` → ``kebab-case``, invalid chars → ``-``)
-- lists become repeated ``<item index="N">`` elements (matching the existing
-  working-set style)
+- lists become repeated ``<item index="N">`` elements
 - str/int/float/bool become escaped text content
 - ``None`` values are skipped entirely
 """
@@ -23,7 +22,7 @@ def sanitize_tag_name(name: str) -> str:
     """Turn an arbitrary string into a valid XML tag name.
 
     Lowercased for consistency with the existing sections (``<task-list>``,
-    ``<working-set>``); ``task_list`` → ``task-list``, ``last_update`` →
+    ``<skills>``); ``task_list`` → ``task-list``, ``last_update`` →
     ``last-update``. Characters invalid in XML names become ``-``; if the
     result would start with a non-letter, ``item-`` is prepended; empty
     input → ``item``.

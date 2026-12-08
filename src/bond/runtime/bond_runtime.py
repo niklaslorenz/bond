@@ -51,13 +51,6 @@ from bond.tools.tool import ToolCallContext
 from bond.tools.toolbox import PythonToolset, Toolbox, Toolset
 from bond.tools.web.read_site import fetch_page
 from bond.tools.web.search import web_search
-from bond.tools.working_set import (
-    add_working_set_directory,
-    add_working_set_file,
-    add_working_set_text,
-    clear_working_set,
-    remove_working_set_items,
-)
 from bond.vector_store.base import VectorStore
 
 logger = logging.getLogger(__name__)
@@ -85,16 +78,6 @@ _default_toolsets: list[Toolset] = [
     PythonToolset("test", [test_confirmation]),
     PythonToolset("memory", [recall_memory, store_memory, retire_memory]),
     PythonToolset("skills", [load_skill, unload_skill]),
-    PythonToolset(
-        "working_set",
-        [
-            add_working_set_text,
-            add_working_set_file,
-            add_working_set_directory,
-            remove_working_set_items,
-            clear_working_set,
-        ],
-    ),
 ]
 
 _default_provider_types: dict[str, Type[Provider]] = {
