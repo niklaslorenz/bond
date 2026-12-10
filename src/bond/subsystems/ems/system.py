@@ -128,6 +128,12 @@ class Ems(Subsystem):
         # Task List Updates
         # ------------------
 
+        already_completed_tasks = [
+            i
+            for i in ems_meta.task_list
+            if i.status == "finished" or i.status == "aborted"
+        ]
+
         task_list_metadata = EmsSystemMessageMetadata.create(ems_meta.task_list)
 
         task_updates = self.extract_tasks(
@@ -139,6 +145,9 @@ class Ems(Subsystem):
 
         for update in task_updates:
             update.turn_ids = resolve_turn_ids(update.turn_ids, known_turn_ids)
+
+        for i in already_completed_tasks:
+            ems_meta.task_list.remove(i)
 
         # ------------------
         # Events

@@ -528,6 +528,54 @@ class TestPreconsolidateTurns:
             # no counting note in the instruction — the block carries the info
             assert instruction == "extract tasks" or instruction == "extract events"
 
+    def test_purges_previously_completed_tasks_after_update_run(self):
+        """Tasks finished/aborted *before* the run are still shown to the model
+        in the task-list context, then removed from the live list. A task that
+        only becomes finished *during* the run survives until the next run."""
+        conv = Conversation()
+        conv.metadata.ems = EMSMetadata(
+            task_list=[
+                TaskListItem(description="open task", status="open"),
+                TaskListItem(description="done task", status="finished"),
+                TaskListItem(description="dead task", status="aborted"),
+            ]
+        )
+        conv.episodes.append(Episode(turns=[make_turn("a", "t1")]))
+
+        seen_task_list_block = None
+
+        def run_both(turns_arg, instruction, **kwargs):
+            nonlocal seen_task_list_block
+            if instruction == "extract tasks":
+                blocks = kwargs.get("context") or []
+                seen_task_list_block = next(
+                    b for b in blocks if b.title == "task-list"
+                )
+                # model finishes the open task during this run (index 0)
+                kwargs["tools"].call_tool(
+                    "update_task",
+                    {"index": 0, "status": "finished", "turn_id": "t1"},
+                    kwargs["tool_context"],
+                )
+            return Success(InstructResult(text="ok", messages=[], tool_calls=[]))
+
+        instruct = MagicMock()
+        instruct.run.side_effect = run_both
+        ems = Ems(make_ems_options(), instruct)
+
+        ems.extract_entries(conv)
+
+        # the model saw all three tasks in the context during the run
+        assert seen_task_list_block is not None
+        assert [t.description for t in seen_task_list_block.content] == [
+            "open task",
+            "done task",
+            "dead task",
+        ]
+        # pre-completed tasks are purged; the one finished during this run stays
+        assert [t.description for t in conv.metadata.ems.task_list] == ["open task"]
+        assert conv.metadata.ems.task_list[0].status == "finished"
+
     def test_on_episode_archived_runs_consolidation(self):
         def run_both(turns_arg, instruction, **kwargs):
             if instruction == "extract tasks":
