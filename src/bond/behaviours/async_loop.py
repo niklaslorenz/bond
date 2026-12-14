@@ -71,6 +71,15 @@ class AsyncAgentLoop:
         self._signal_buffer = AsyncLoopSignalBuffer()
         self._task: asyncio.Task | None = None
         self._stopped_event = asyncio.Event()
+
+        # Currently running tool calls (task -> tool call), whether a tool
+        # call batch is in progress, and the flag set by cancel_tool_calls()
+        # so a CancelledError on one of those tasks is turned into an error
+        # tool return instead of propagating.
+        self._running_tool_calls: dict[asyncio.Task, ToolCall] = {}
+        self._handling_tool_calls = False
+        self._tool_calls_cancelled = False
+
         self._pause_owner: asyncio.Task | None = None
         self._pause_lock = asyncio.Lock()
         self._pause_depth = 0
@@ -140,6 +149,39 @@ class AsyncAgentLoop:
             except asyncio.CancelledError:
                 pass
 
+    async def cancel_tool_calls(self) -> int:
+        """Cancel all currently running tool calls.
+
+        Tool calls run in executor threads which cannot be killed, so this
+        only stops *waiting* on them: every tracked tool call task is
+        cancelled and — via the ``_tool_calls_cancelled`` flag — turned into
+        an error tool return, so the conversation stays valid (one tool
+        message per tool call) and the loop continues with a normal
+        generation turn on those error returns. Tool calls of the current
+        batch that have not started yet are skipped with the same error
+        return.
+
+        Additionally ``_tool_call_context.request_cancel`` is set, so tools
+        that cooperatively poll it (e.g. grep killing its subprocess) can
+        actually stop their work instead of running in the background.
+
+        Returns the number of running tool calls that were cancelled.
+        """
+        if self._handling_tool_calls:
+            # Only arm the flag while a tool call batch is in progress, so a
+            # !cancel during generation does not cancel the *next* batch.
+            self._tool_calls_cancelled = True
+            # Cooperative signal for the tools themselves: executor threads
+            # poll context.request_cancel and stop (or kill their subprocess)
+            # in a consistent state.
+            self._tool_call_context.request_cancel.set()
+        tasks = list(self._running_tool_calls.keys())
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        return len(tasks)
+
     async def start(self):
         if self._task is not None:
             raise RuntimeError("Already running")
@@ -148,6 +190,11 @@ class AsyncAgentLoop:
             self._stopped_event.clear()
             self._pause_owner = None
             self._pause_depth = 0
+            # reset tool call tracking (e.g. after a cancel() mid-tool-call)
+            self._running_tool_calls.clear()
+            self._handling_tool_calls = False
+            self._tool_calls_cancelled = False
+            self._tool_call_context.request_cancel = asyncio.Event()
             self._task = self._event_loop.create_task(self._run())
 
     @asynccontextmanager
@@ -322,8 +369,42 @@ class AsyncAgentLoop:
         assert self._persona_toolbox is not None
         results = []
         messages = []
-        for tool_call in tool_calls:
-            await self._event_queue.put(AsyncTurnToolCallEvent(tool_call))
+        self._handling_tool_calls = True
+        # fresh cooperative cancel signal for this batch (swap the object so
+        # threads abandoned by a previous cancellation keep their set event)
+        self._tool_call_context.request_cancel = asyncio.Event()
+        try:
+            for tool_call in tool_calls:
+                await self._event_queue.put(AsyncTurnToolCallEvent(tool_call))
+                if self._tool_calls_cancelled:
+                    # cancel_tool_calls() was invoked: skip tool calls that have
+                    # not started yet, but still emit an error tool return so
+                    # every tool call gets exactly one tool message.
+                    res = _CANCELLED_TOOL_RETURN
+                else:
+                    task = self._event_loop.create_task(self._run_tool_call(tool_call))
+                    self._running_tool_calls[task] = tool_call
+                    try:
+                        res = await task
+                    except asyncio.CancelledError:
+                        if self._tool_calls_cancelled:
+                            res = _CANCELLED_TOOL_RETURN
+                        else:
+                            raise
+                    finally:
+                        self._running_tool_calls.pop(task, None)
+                results.append(res)
+                message = _build_tool_message(tool_call, res)
+                messages.append(message)
+                await self._event_queue.put(AsyncTurnToolReturnEvent(result=message))
+            return messages, results
+        finally:
+            self._handling_tool_calls = False
+            self._tool_calls_cancelled = False
+
+    async def _run_tool_call(self, tool_call: ToolCall) -> str:
+        assert self._persona_toolbox is not None
+        try:
             if self._allow_shell_executions:
                 with allow_shell_commands():
                     result = await self._event_loop.run_in_executor(
@@ -343,17 +424,22 @@ class AsyncAgentLoop:
                     tool_call.function,
                     self._tool_call_context,
                 )
+        except asyncio.CancelledError:
+            if self._tool_calls_cancelled:
+                # User cancelled the tool call (e.g. via !cancel): return an
+                # error message instead of propagating, so the conversation
+                # gets one tool return per tool call. The underlying executor
+                # thread keeps running in the background; its result is
+                # discarded.
+                logger.info(f"Tool call '{tool_call.function.name}' cancelled by user")
+                return _CANCELLED_TOOL_RETURN
+            raise
 
-            res = (
-                result.unwrap()
-                if isinstance(result, Success)
-                else f"Failure: {result.failure()}"
-            )
-            results.append(res)
-            message = _build_tool_message(tool_call, res)
-            messages.append(message)
-            await self._event_queue.put(AsyncTurnToolReturnEvent(result=message))
-        return messages, results
+        return (
+            result.unwrap()
+            if isinstance(result, Success)
+            else f"Failure: {result.failure()}"
+        )
 
     def _reconcile_skill_toolsets(self):
         """Sync ``_skill_toolbox`` with the conversation's *effective* active skills.
@@ -401,6 +487,12 @@ class AsyncAgentLoop:
         persona_tools = self._persona_toolbox.tool_descriptions
         skill_tools = self._skill_toolbox.tool_descriptions
         return persona_tools + skill_tools
+
+
+# Tool return used for tool calls cancelled via cancel_tool_calls() (e.g. the
+# !cancel TUI command). Shaped like other failure returns so the conversation
+# stays valid: one tool message per tool call.
+_CANCELLED_TOOL_RETURN = "Failure: Tool call cancelled by user"
 
 
 def _do_tool_call(

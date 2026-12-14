@@ -224,6 +224,18 @@ class BondTui(App):
             event.accept()
             if self.agent_loop.is_running and not self.is_idle:
                 self.agent_loop.interrupt()
+            return
+        if text == "!cancel":
+            event.accept()
+            n = await self.agent_loop.cancel_tool_calls()
+            if n > 0:
+                self.notify(
+                    f"Cancelled {n} running tool call{'s' if n != 1 else ''}",
+                    severity="warning",
+                )
+            else:
+                self.notify("No tool calls are currently running")
+            return
         if text == "!KILL":
             await self.exit()
         if text.startswith(":"):

@@ -42,6 +42,18 @@ class ToolCallContext:
     fires :meth:`_on_fs_access_policy_change`, the extension point where a
     future session-long fs-access grant cache gets invalidated (currently a
     no-op — access is re-evaluated on every :meth:`request_fs_access` call).
+
+    ``request_cancel`` is the cooperative cancellation signal: it is set when
+    the user cancels the currently running tool call batch (e.g. via the
+    ``!cancel`` TUI command), and *replaced with a fresh event* when the next
+    batch starts. Tools running in executor threads should capture the event
+    once at the start of the call (``cancel = context.request_cancel``) and
+    then poll ``cancel.is_set()`` — that way a tool whose thread is still
+    running in the background after cancellation keeps seeing its own (set)
+    event, while the next batch gets a clean one. Tools decide themselves how
+    to stop in a consistent state: e.g. kill a disposable subprocess, or
+    finish a critical write operation and then return an error.
+    ``is_set()`` is thread-safe, so polling from a worker thread is fine.
     """
 
     def __init__(
@@ -63,6 +75,7 @@ class ToolCallContext:
         self.logger = logger
         self.confirmation_prompt = confirmation_prompt
         self.conversation = conversation
+        self.request_cancel = asyncio.Event()
 
     @property
     def persona(self) -> "Persona | None":
