@@ -8,6 +8,7 @@ scripts, and conversations:
   skills/<name>/SKILL.md    # local skills, same format as global ones
   scripts/                  # scripts runnable via the `local` toolset
   conversations/            # local conversation store (lsave / lload)
+  notes/                    # project-local key-value notes (`notes` toolset)
 ```
 
 ## Discovery rule
@@ -76,6 +77,35 @@ Both exist in the TUI and in the interactive CLI (`:`-commands), and both
 require a `.bond` directory — otherwise they print an error instead of
 falling back to the global store. `lsave` also requires a name (or an already
 named conversation), same as `save`.
+
+## Local notes: the `notes` toolset
+
+The builtin `notes` toolset gives the agent a persistent key-value store for
+project-local "mental notes" (e.g. how symbols interact, why a design decision
+was made). Notes live in `.bond/notes/notes.json` — one JSON file mapping
+key → value — and follow the closest-`.bond` rule like everything else, so they
+switch with `:cd` into another project.
+
+Enable it per persona via `"toolsets": ["notes"]` (opt-in like `pdf`/`skills`).
+The tools:
+
+- `get_note(key)` — retrieve a note. Keys match case-insensitively:
+  exact → prefix → string-similar. Unambiguous fuzzy matches resolve
+  automatically; ambiguous ones return a candidate list.
+- `set_note(key, value, overwrite?)` — create a note (markdown value), or
+  replace an existing one with `overwrite=true`. Refuses to overwrite by
+  default.
+- `append_note(key, text)` — append a line; creates the note if missing.
+- `remove_note(key)` / `rename_note(old_key, new_key)` — delete / re-key.
+  Writes always resolve keys exactly (case-insensitive), never fuzzily.
+- `search_notes(query, k?)` — ranked key candidates (exact, prefix, fuzzy).
+- `list_notes(prefix?, max_items?)` — sorted keys, capped at 50 by default.
+
+Like `lsave`/`lload`, all note tools require a `.bond` directory and report
+an error otherwise (no global fallback, so notes are never silently stranded
+when a `.bond` directory is added later). Note values are free-form markdown,
+so long-form content can live in a file (e.g. a managed directory such as
+`bond://ffm/`) and be linked from the note.
 
 ## Write protection
 

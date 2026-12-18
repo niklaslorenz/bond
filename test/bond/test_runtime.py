@@ -538,7 +538,7 @@ class TestInitializeStatic:
     def test_default_toolsets_have_expected_names(self):
         assert {t.name for t in _default_toolsets} == {
             "web", "file", "pdf", "shell", "local", "write", "test", "memory",
-            "skills",
+            "notes", "skills",
         }
 
     def test_disable_local_config_is_stored(self, runtime: BondRuntime, tmp_path: Path, monkeypatch):

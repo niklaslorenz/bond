@@ -6,3 +6,4 @@ build/
 /.conversations/
 .coverage
 /.bond/conversations
+/.bond/notes

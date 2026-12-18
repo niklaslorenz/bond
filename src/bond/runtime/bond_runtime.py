@@ -42,6 +42,15 @@ from bond.tools.file_system.search import search_file
 from bond.tools.local_tools import list_local_scripts, run_local_script
 from bond.tools.mcp_toolset import McpToolset
 from bond.tools.memory_tools import recall_memory, retire_memory, store_memory
+from bond.tools.notes import (
+    append_note,
+    get_note,
+    list_notes,
+    remove_note,
+    rename_note,
+    search_notes,
+    set_note,
+)
 from bond.tools.pdf_tools import pdf_info, read_pdf_text
 from bond.tools.shell_tools import run_shell_commands
 from bond.tools.skill_tools import load_skill, unload_skill
@@ -77,6 +86,10 @@ _default_toolsets: list[Toolset] = [
     PythonToolset("write", [write_to_output]),
     PythonToolset("test", [test_confirmation]),
     PythonToolset("memory", [recall_memory, store_memory, retire_memory]),
+    PythonToolset(
+        "notes",
+        [get_note, set_note, append_note, remove_note, rename_note, search_notes, list_notes],
+    ),
     PythonToolset("skills", [load_skill, unload_skill]),
 ]
 
@@ -219,6 +232,10 @@ class BondRuntime:
     def get_local_conversations_path(self) -> Path | None:
         bond_dir = self.get_local_bond_dir()
         return bond_dir / "conversations" if bond_dir is not None else None
+
+    def get_local_notes_path(self) -> Path | None:
+        bond_dir = self.get_local_bond_dir()
+        return bond_dir / "notes" if bond_dir is not None else None
 
     def get_conversations_path(self) -> Path | None:
         return self._get_env().get_conversations_path()

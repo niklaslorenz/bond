@@ -7,6 +7,7 @@ extends the runtime with project-local skills, scripts and conversations::
       skills/<name>/SKILL.md    # local skills, same format as global ones
       scripts/                  # scripts runnable via the `local` toolset
       conversations/            # local conversation store (lsave / lload)
+      notes/                    # project-local key-value notes (`notes` toolset)
 
 Only the *closest* ``.bond`` directory is used — if several parents up the
 tree have one, the nearest one wins and the others are ignored (no merging).
