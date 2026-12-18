@@ -14,6 +14,12 @@ import pytest
 from returns.result import Failure, Success
 
 from bond.behaviours.async_loop import _CANCELLED_TOOL_RETURN, AsyncAgentLoop
+from bond.capabilities.generation import GenerationTriggers
+from bond.conversation.types import (
+    LOST_TOOL_RESULT_TEXT,
+    ToolConversationMessage,
+    ToolMessage,
+)
 from bond.behaviours.async_turn_event import (
     AsyncTurnToolCallEvent,
     AsyncTurnToolReturnEvent,
@@ -728,3 +734,225 @@ class TestCancelToolCalls:
             assert not loop.is_running
 
         run(scenario())
+
+
+class TestHealLostToolResults:
+    """_heal_lost_tool_results: a dangling assistant tail (tool calls without
+    tool messages, e.g. after the loop crashed/was restarted between the
+    assistant turn and the tool-result turn) must be healed by folding mock
+    error returns into the next signal's tool_messages — persisted with the
+    next turn and emitted as tool return events."""
+
+    def _make_loop(self):
+        # same construction as TestCancelToolCalls._make_loop_with_tools, but
+        # with no tools — the heal path never executes real tools
+        persona_runtime = MagicMock()
+        persona_runtime.build_toolbox = lambda names: Toolbox(
+            [PythonToolset("base", [])]
+        )
+        config = MagicMock()
+        config.available_skills = []
+        config.active_skills = []
+        p = Persona(
+            name="default",
+            config=config,
+            generation=MagicMock(),
+            tts=None,
+            memory=MagicMock(),
+            toolsets=["base"],
+            runtime=persona_runtime,
+        )
+        runtime = make_runtime({"default": p})
+        conversation = Conversation()
+        event_loop = asyncio.get_event_loop()
+        event_queue: asyncio.Queue = asyncio.Queue()
+        context = ToolCallContext(None, None, None, False, None, None)
+        loop = AsyncAgentLoop(
+            runtime,
+            conversation,
+            context,
+            event_queue,
+            event_loop,
+            "default",
+            stream=False,
+            allow_shell_executions=False,
+            save_after_turn=False,
+            stop_on_failure=False,
+        )
+        return loop, event_queue
+
+    @staticmethod
+    def _tool_call(name: str, call_id: str) -> ToolCall:
+        return ToolCall(id=call_id, function=FunctionCall(name=name, arguments={}))
+
+    def _seed_dangling_tail(self, conversation: Conversation, calls: list[ToolCall]):
+        conversation.add_turn(
+            Turn(
+                user_message=UserConversationMessage(
+                    message=UserMessage.create("hi"), name="User"
+                ),
+                assistant_response=AssistantConversationMessage(
+                    message=AssistantMessage(
+                        content=[TextChunk(text="checking")], tool_calls=calls
+                    ),
+                    name="default",
+                ),
+                usage=UsageInfo(completion_tokens=1, prompt_tokens=1, total_tokens=2),
+            )
+        )
+
+    def _capture_signals(self, loop, n_expected_turns: int):
+        """Replace _agent_turn.run with a fake that records each signal and
+        appends a plain (tool-call-free) turn, like the real run does."""
+        signals: list[GenerationTriggers] = []
+
+        async def fake_run(conversation, signal, tools):
+            signals.append(signal)
+            turn = Turn(
+                tool_messages=signal.tool_messages,
+                user_message=signal.user_message,
+                assistant_response=AssistantConversationMessage(
+                    message=AssistantMessage(content=[TextChunk(text="ok")]),
+                    name="default",
+                ),
+                usage=UsageInfo(completion_tokens=1, prompt_tokens=1, total_tokens=2),
+            )
+            conversation.add_turn(turn)
+            return Success(turn)
+
+        loop._agent_turn.run = fake_run  # type: ignore[method-assign]
+        return signals
+
+    def test_dangling_tail_healed_on_next_prompt(self):
+        async def scenario():
+            loop, event_queue = self._make_loop()
+            self._seed_dangling_tail(
+                loop.conversation, [self._tool_call("read_file", "call-1")]
+            )
+            signals = self._capture_signals(loop, 2)
+            await loop.start()
+            try:
+                loop.prompt(
+                    UserConversationMessage(
+                        message=UserMessage.create("are you there?"), name="User"
+                    )
+                )
+                while len(loop.conversation.episodes.last.turns) < 2:
+                    await asyncio.sleep(0.01)
+            finally:
+                await loop.stop()
+            return loop, event_queue, signals
+
+        loop, event_queue, signals = run(scenario())
+
+        # the signal carried a mock tool return for the dangling call
+        assert len(signals) == 1
+        assert signals[0].tool_messages is not None
+        assert len(signals[0].tool_messages) == 1
+        mock = signals[0].tool_messages[0]
+        assert mock.message.tool_call_id == "call-1"
+        assert mock.message.name == "read_file"
+        assert mock.message.content is not None
+        assert isinstance(mock.message.content[0], TextChunk)
+        assert mock.message.content[0].text == LOST_TOOL_RESULT_TEXT
+
+        # ...and the completed turn persisted it, healing the conversation
+        turns = loop.conversation.episodes.last.turns
+        assert len(turns) == 2
+        healed = turns[1]
+        assert healed.tool_messages is not None
+        assert [m.message.tool_call_id for m in healed.tool_messages] == ["call-1"]
+
+        # a tool return event was emitted for the mock
+        events = []
+        while not event_queue.empty():
+            events.append(event_queue.get_nowait())
+        tool_return_events = [
+            e for e in events if isinstance(e, AsyncTurnToolReturnEvent)
+        ]
+        assert len(tool_return_events) == 1
+        assert isinstance(tool_return_events[0].result.message, ToolMessage)
+        assert tool_return_events[0].result.message.tool_call_id == "call-1"
+
+    def test_normal_tool_output_turn_not_healed(self):
+        """When the signal already carries the real tool messages (normal
+        flow right after a tool-call turn), no mocks may be added."""
+        async def scenario():
+            loop, _ = self._make_loop()
+            self._seed_dangling_tail(
+                loop.conversation, [self._tool_call("read_file", "call-1")]
+            )
+            signals = self._capture_signals(loop, 2)
+            await loop.start()
+            try:
+                # simulate the loop's own signal_tool_outputs after tool calls
+                loop._signal_buffer.signal_tool_outputs(
+                    [
+                        ToolConversationMessage(
+                            message=ToolMessage(
+                                name="read_file",
+                                tool_call_id="call-1",
+                                content=[TextChunk(text="real output")],
+                            )
+                        )
+                    ]
+                )
+                while len(loop.conversation.episodes.last.turns) < 2:
+                    await asyncio.sleep(0.01)
+            finally:
+                await loop.stop()
+            return loop, signals
+
+        loop, signals = run(scenario())
+        assert len(signals) == 1
+        assert signals[0].tool_messages is not None
+        assert len(signals[0].tool_messages) == 1
+        content = signals[0].tool_messages[0].message.content
+        assert content is not None and isinstance(content[0], TextChunk)
+        assert content[0].text == "real output"  # untouched, no mock
+
+    def test_partially_answered_tail_gets_mocks_for_missing_only(self):
+        async def scenario():
+            loop, _ = self._make_loop()
+            self._seed_dangling_tail(
+                loop.conversation,
+                [
+                    self._tool_call("read_file", "call-1"),
+                    self._tool_call("grep", "call-2"),
+                ],
+            )
+            signals = self._capture_signals(loop, 2)
+            await loop.start()
+            try:
+                loop._signal_buffer.signal_tool_outputs(
+                    [
+                        ToolConversationMessage(
+                            message=ToolMessage(
+                                name="read_file",
+                                tool_call_id="call-1",
+                                content=[TextChunk(text="real output")],
+                            )
+                        )
+                    ]
+                )
+                loop.prompt(
+                    UserConversationMessage(
+                        message=UserMessage.create("and now?"), name="User"
+                    )
+                )
+                while len(loop.conversation.episodes.last.turns) < 2:
+                    await asyncio.sleep(0.01)
+            finally:
+                await loop.stop()
+            return signals
+
+        signals = run(scenario())
+        assert len(signals) == 1
+        msgs = signals[0].tool_messages
+        assert msgs is not None and len(msgs) == 2
+        assert msgs[0].message.tool_call_id == "call-1"  # real one first
+        assert msgs[1].message.tool_call_id == "call-2"  # mock appended
+        assert msgs[1].message.name == "grep"
+        content = msgs[1].message.content
+        assert content is not None and isinstance(content[0], TextChunk)
+        assert content[0].text == LOST_TOOL_RESULT_TEXT

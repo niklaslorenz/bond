@@ -18,6 +18,9 @@ from bond.endpoints.chat_completions import (
     ChatCompletionsEndpoint,
     ChatCompletionStreamCallback,
 )
+from bond.providers.general.util.dangling_tool_calls import (
+    ensure_tool_calls_answered,
+)
 from bond.tools.tool import Tool
 from bond.util import resolve_prompts
 
@@ -86,6 +89,12 @@ class DefaultGenerationCapability:
             messages.extend(
                 self._message_list_builder.render_user_message(triggers.user_message)
             )
+        # Safety net: if the conversation ends with unanswered tool calls (the
+        # agent loop crashed/restarted before the tool results were
+        # persisted), insert mock error returns so strict providers (e.g.
+        # Mistral) accept the request. Runs after the triggers are appended,
+        # so real tool messages answer their calls and no mocks are added.
+        messages = ensure_tool_calls_answered(messages)
 
         all_model_options: dict[str, Any] = {
             **(self._options.model_options or {}),

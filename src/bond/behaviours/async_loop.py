@@ -257,6 +257,9 @@ class AsyncAgentLoop:
                     raise RuntimeError(f"Invalid signal type: {type(signal)}")
 
                 self._loop_status.value = "Waiting"
+                # Heal before the user-message event so the mock tool returns
+                # attach to the dangling assistant message in the chat view.
+                signal = await self._heal_lost_tool_results(signal)
                 if signal.user_message is not None:
                     await self._event_queue.put(
                         AsyncTurnMessageInsertedEvent(message=signal.user_message)
@@ -289,6 +292,46 @@ class AsyncAgentLoop:
             self._task = None
             self._stopped_event.set()
             self._signal_buffer.release()
+
+    async def _heal_lost_tool_results(
+        self, signal: GenerationTriggers
+    ) -> GenerationTriggers:
+        """Fold mock error returns for unanswered tool calls into the signal.
+
+        If the conversation's last turn ends with tool calls that no tool
+        message answers — the loop crashed/was restarted between the
+        assistant turn and the tool-result turn, or ``!stop`` discarded
+        pending tool outputs — strict providers (e.g. Mistral) reject the
+        rendered conversation. One mock return per unanswered call is
+        appended to ``signal.tool_messages`` so the upcoming turn persists
+        them (``Turn.tool_messages``) and the conversation is healed, and a
+        tool return event is emitted per mock so frontends can display them.
+        """
+        last_turn = self._conversation.last_episode.last_turn
+        if last_turn is None:
+            return signal
+        tool_calls = last_turn.assistant_response.message.tool_calls
+        if not tool_calls:
+            return signal
+        answered = {msg.message.tool_call_id for msg in signal.tool_messages or []}
+        mocks = [
+            ToolConversationMessage.lost_result(tool_call)
+            for tool_call in tool_calls
+            if tool_call.id not in answered
+        ]
+        if not mocks:
+            return signal
+        logger.warning(
+            "Healing lost tool results after loop restart: inserting "
+            f"{len(mocks)} mock tool return(s) for tool call(s) "
+            f"[{', '.join(tc.function.name for tc in tool_calls if tc.id not in answered)}]"
+        )
+        for mock in mocks:
+            await self._event_queue.put(AsyncTurnToolReturnEvent(result=mock))
+        return GenerationTriggers(
+            user_message=signal.user_message,
+            tool_messages=list(signal.tool_messages or []) + mocks,
+        )
 
     async def summarize(self) -> Result[int, str] | None:
         async with self.pause():

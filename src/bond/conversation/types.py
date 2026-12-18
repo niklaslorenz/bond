@@ -153,6 +153,15 @@ class AssistantConversationMessage(BaseConversationMessage):
     condensed_thoughts: str | None = None
 
 
+# Mock tool return content for tool calls whose real result was lost, e.g.
+# because the agent loop crashed/restarted between the assistant turn and
+# the tool-result turn.
+LOST_TOOL_RESULT_TEXT = (
+    "Failure: The result of this tool call was lost because the agent loop "
+    "crashed or was restarted before the result could be delivered."
+)
+
+
 class ToolConversationMessage(BaseConversationMessage):
     message: ToolMessage
     tool_call_parameters: dict[str, Any] | None = None
@@ -161,6 +170,22 @@ class ToolConversationMessage(BaseConversationMessage):
     @property
     def name(self):
         return self.message.name
+
+    @classmethod
+    def lost_result(cls, tool_call: ToolCall) -> "ToolConversationMessage":
+        """Mock tool return for a tool call whose real result was lost.
+
+        Shaped like a normal tool return so providers that require one tool
+        message per tool call (e.g. Mistral) accept the message list.
+        """
+        return cls(
+            message=ToolMessage(
+                name=tool_call.function.name,
+                tool_call_id=tool_call.id,
+                content=[TextChunk(text=LOST_TOOL_RESULT_TEXT)],
+            ),
+            tool_call_parameters=tool_call.function.arguments,
+        )
 
 
 class FrameworkConversationMessage(BaseConversationMessage):
