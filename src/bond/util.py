@@ -21,6 +21,35 @@ logger = logging.getLogger(__name__)
 
 _retry_codes: list[int] = [408, 429, 500, 502, 503, 504]
 
+#: Connect timeout (seconds) for all provider HTTP calls, passed to
+#: ``requests``. Without any timeout a stalled connection (server accepts
+#: TCP but never responds — typical during provider-side incidents) hangs
+#: the calling thread forever, which freezes the agent loop when it happens
+#: inside a post-processing subsystem hook.
+HTTP_CONNECT_TIMEOUT: float = 10.0
+
+#: Read timeout (seconds) for non-streamed provider HTTP calls. Note this is
+#: an *inactivity* timeout, not a total cap: ``requests`` hands it to the
+#: socket as ``settimeout()``, so it applies to each individual read. A
+#: response whose body keeps arriving never trips it, no matter how long the
+#: overall response takes.
+HTTP_READ_TIMEOUT: float = 300.0
+
+#: Default timeout for all provider HTTP calls, as a ``(connect, read)`` pair.
+DEFAULT_HTTP_TIMEOUT: tuple[float, float] = (HTTP_CONNECT_TIMEOUT, HTTP_READ_TIMEOUT)
+
+#: Timeout pair for *streamed* responses (``stream=True``). Same connect
+#: timeout, but a tighter read timeout: for a stream consumed via
+#: ``iter_lines()`` the read timeout bounds the gap between chunks, so this
+#: is exactly "no new data for N seconds → raise". Long thought trains that
+#: keep streaming never trip it; only a stalled stream does.
+STREAM_READ_TIMEOUT: float = 120.0
+STREAM_HTTP_TIMEOUT: tuple[float, float] = (HTTP_CONNECT_TIMEOUT, STREAM_READ_TIMEOUT)
+
+#: Upper bound for a single backoff sleep in :func:`http_retry_loop`, so a
+#: huge ``Retry-After`` header (e.g. 3600) can't stall the caller for ages.
+MAX_RETRY_AFTER_SECONDS: float = 60.0
+
 http_logger = logging.getLogger(__name__ + ".http")
 
 
@@ -43,9 +72,34 @@ UtcDateTime = Annotated[
 def http_retry_loop(
     callback: Callable[[], requests.Response], max_retries: int
 ) -> requests.Response:
-    response: requests.Response
+    """Call ``callback`` until it returns a 200 response, retrying retryable
+    status codes and connection-level failures.
+
+    ``callback`` should pass :data:`DEFAULT_HTTP_TIMEOUT` as the ``timeout``
+    of its ``requests`` call — without a timeout a stalled connection hangs
+    forever. ``requests.ConnectionError`` and
+    ``requests.Timeout`` are treated like retryable status codes; any other
+    exception propagates immediately.
+
+    Backoff comes from the ``Retry-After`` header (seconds or HTTP-date) or
+    ``2**i``, floored at 1s and capped at :data:`MAX_RETRY_AFTER_SECONDS`.
+    """
+    response: requests.Response | None = None
     for i in range(max_retries + 1):
-        response = callback()
+        try:
+            response = callback()
+        except (requests.ConnectionError, requests.Timeout) as e:
+            if i < max_retries:
+                retry_after = min(2**i, MAX_RETRY_AFTER_SECONDS)
+                http_logger.warning(
+                    f"http connection error ({type(e).__name__}: {e}), retrying after {retry_after} seconds ({i+1}/{max_retries})"
+                )
+                sleep(retry_after)
+                continue
+            http_logger.error(
+                f"http connection error ({type(e).__name__}: {e}) (max retries exceeded)"
+            )
+            raise
         if response.status_code == 200:
             return response
         if response.status_code in _retry_codes:
@@ -60,7 +114,7 @@ def http_retry_loop(
                         retry_after = (dt - now).total_seconds()
                 else:
                     retry_after = 2**i
-                retry_after = max(1, retry_after)
+                retry_after = min(max(1, retry_after), MAX_RETRY_AFTER_SECONDS)
                 http_logger.warning(
                     f"http error {response.status_code}, retrying after {retry_after} seconds ({i+1}/{max_retries})"
                 )
@@ -70,6 +124,7 @@ def http_retry_loop(
             http_logger.error(f"http error {response.status_code}:\n{response.text}")
             response.raise_for_status()
             raise RuntimeError("Unreachable")  # pragma: no cover
+    assert response is not None
     http_logger.error(
         f"http error {response.status_code} (max retries exceeded):\n{response.text}"
     )

@@ -22,6 +22,14 @@ from bond.tools.tool import Tool, ToolCallContext
 
 logger = logging.getLogger(__name__)
 
+#: Upper bound for a single subsystem lifecycle hook (``on_turn_completed`` /
+#: ``on_episode_archived`` / manual ``summarize``). Hooks run in executor
+#: threads and cannot be killed, so this only stops *waiting* on them: on
+#: timeout the turn completes normally and the abandoned thread is logged.
+#: Without it, a hung hook (e.g. a stalled provider HTTP call) would hold
+#: the turn lock forever and freeze the whole agent loop in "Post-processing".
+SUBSYSTEM_HOOK_TIMEOUT_SECONDS = 900.0
+
 
 class AsyncAgentTurn:
     def __init__(
@@ -169,8 +177,17 @@ class AsyncAgentTurn:
         archived_before = self._archived_episode_ids(conversation)
         for subsystem in self._persona.subsystems:
             try:
-                await self._loop.run_in_executor(
-                    None, subsystem.on_turn_completed, conversation, turn
+                await asyncio.wait_for(
+                    self._loop.run_in_executor(
+                        None, subsystem.on_turn_completed, conversation, turn
+                    ),
+                    timeout=SUBSYSTEM_HOOK_TIMEOUT_SECONDS,
+                )
+            except TimeoutError:
+                logger.error(
+                    f"on_turn_completed timed out after {SUBSYSTEM_HOOK_TIMEOUT_SECONDS}s "
+                    f"for subsystem '{subsystem.type}'; the hook thread may still be "
+                    "running in the background"
                 )
             except Exception as e:
                 logger.error(
@@ -190,8 +207,17 @@ class AsyncAgentTurn:
         for episode in newly_archived:
             for subsystem in self._persona.subsystems:
                 try:
-                    await self._loop.run_in_executor(
-                        None, subsystem.on_episode_archived, conversation, episode
+                    await asyncio.wait_for(
+                        self._loop.run_in_executor(
+                            None, subsystem.on_episode_archived, conversation, episode
+                        ),
+                        timeout=SUBSYSTEM_HOOK_TIMEOUT_SECONDS,
+                    )
+                except TimeoutError:
+                    logger.error(
+                        f"on_episode_archived timed out after {SUBSYSTEM_HOOK_TIMEOUT_SECONDS}s "
+                        f"for subsystem '{subsystem.type}'; the hook thread may still be "
+                        "running in the background"
                     )
                 except Exception as e:
                     logger.error(
@@ -223,9 +249,21 @@ class AsyncAgentTurn:
             )
             return None
         archived_before = self._archived_episode_ids(conversation)
-        result = await self._loop.run_in_executor(
-            None, subsystem.summarize_episode, conversation, force
-        )
+        try:
+            result = await asyncio.wait_for(
+                self._loop.run_in_executor(
+                    None, subsystem.summarize_episode, conversation, force
+                ),
+                timeout=SUBSYSTEM_HOOK_TIMEOUT_SECONDS,
+            )
+        except TimeoutError:
+            logger.error(
+                f"summarize_episode timed out after {SUBSYSTEM_HOOK_TIMEOUT_SECONDS}s; "
+                "the summarization thread may still be running in the background"
+            )
+            result = Failure(
+                f"Summarization timed out after {SUBSYSTEM_HOOK_TIMEOUT_SECONDS}s"
+            )
         if isinstance(result, Failure):
             logger.warning(f"Summarization failed: {result.failure()}")
         await self._fire_episode_archived_hooks(conversation, archived_before)

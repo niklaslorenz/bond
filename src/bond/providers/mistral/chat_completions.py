@@ -13,7 +13,13 @@ from bond.endpoints.chat_completions import (
     build_response,
 )
 from bond.providers.mistral.config import MistralConfig
-from bond.util import http_retry_loop, parse_sse_stream, resolve_api_key
+from bond.util import (
+    DEFAULT_HTTP_TIMEOUT,
+    STREAM_HTTP_TIMEOUT,
+    http_retry_loop,
+    parse_sse_stream,
+    resolve_api_key,
+)
 
 
 class MistralChatCompletions:
@@ -54,6 +60,7 @@ class MistralChatCompletions:
                 headers=self.headers,
                 json=payload,
                 stream=False,
+                timeout=DEFAULT_HTTP_TIMEOUT,
             ),
             max_retries=max_retries,
         )
@@ -94,6 +101,9 @@ class MistralChatCompletions:
                 headers=self.headers,
                 json=payload,
                 stream=True,
+                # idle timeout: bounds the gap between stream chunks, not the
+                # total stream duration (long thought trains keep flowing)
+                timeout=STREAM_HTTP_TIMEOUT,
             ),
             max_retries=max_retries,
         )

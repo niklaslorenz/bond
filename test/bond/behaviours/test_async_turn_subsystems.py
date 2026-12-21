@@ -5,10 +5,12 @@ lifecycle hooks with per-subsystem error isolation and snapshot-based archive
 detection; summarize() routes to the summarization subsystem."""
 
 import asyncio
+import time
 from unittest.mock import MagicMock
 
 from returns.result import Failure, Success
 
+import bond.behaviours.async_turn as async_turn_module
 from bond.behaviours.async_turn import AsyncAgentTurn
 from bond.capabilities.generation import GenerationTriggers
 from bond.capabilities.types import SystemMessageMetadata
@@ -344,3 +346,63 @@ class TestLifecycleHooks:
         result = asyncio.run(main())
         assert isinstance(result, Failure)
         assert hook.archive_calls == []  # nothing archived
+
+
+class SlowHookSubsystem(HookSubsystem):
+    """Hook that blocks longer than the (patched-down) hook timeout."""
+
+    type = "slow"
+
+    def __init__(self, block_seconds: float = 0.5):
+        super().__init__()
+        self._block = block_seconds
+
+    def on_turn_completed(self, conversation, turn):
+        time.sleep(self._block)  # simulates a hung provider HTTP call
+        super().on_turn_completed(conversation, turn)
+
+
+class TestHookWatchdog:
+    def test_hung_hook_times_out_and_does_not_block_others(self, monkeypatch):
+        """A hung on_turn_completed must not hold the turn forever: after the
+        watchdog fires, later subsystems still run and the call returns."""
+        monkeypatch.setattr(async_turn_module, "SUBSYSTEM_HOOK_TIMEOUT_SECONDS", 0.05)
+        slow = SlowHookSubsystem(block_seconds=0.5)
+        subs = [slow, HookSubsystem("after")]
+        persona = make_persona(subs)
+        conv = Conversation()
+        turn = make_turn()
+
+        async def main():
+            at = await make_turn_runner(persona)()
+            started = time.monotonic()
+            await at._fire_turn_completed_hooks(conv, turn)  # must not raise
+            return time.monotonic() - started
+
+        elapsed = asyncio.run(main())
+        assert elapsed < 0.5  # didn't wait for the hung hook
+        assert subs[1].turn_calls == [(conv, turn)]  # later subsystem still ran
+        # note: the abandoned hook thread still finishes in the background
+        # (executor threads can't be killed) — it just no longer holds the turn
+
+    def test_summarize_timeout_returns_failure(self, monkeypatch):
+        monkeypatch.setattr(async_turn_module, "SUBSYSTEM_HOOK_TIMEOUT_SECONDS", 0.05)
+        summary = MagicMock(spec=Summarization)
+        summary.type = "summarization"
+
+        def slow_summarize(conversation, force):
+            time.sleep(0.5)
+            return Success(1)
+
+        summary.summarize_episode.side_effect = slow_summarize
+        persona = make_persona([summary])
+        conv = Conversation()
+        conv.add_turn(make_turn())
+
+        async def main():
+            at = await make_turn_runner(persona)()
+            return await at.summarize(conv, True)
+
+        result = asyncio.run(main())
+        assert isinstance(result, Failure)
+        assert "timed out" in result.failure()

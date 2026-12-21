@@ -5,7 +5,7 @@ from pydantic import BaseModel
 
 from bond.endpoints.voices import VoicesResponse
 from bond.providers.mistral.config import MistralConfig
-from bond.util import http_retry_loop, resolve_api_key
+from bond.util import DEFAULT_HTTP_TIMEOUT, http_retry_loop, resolve_api_key
 
 
 class MistralVoiceResponseEntry(BaseModel):
@@ -38,6 +38,7 @@ class MistralVoices:
                     "limit": limit,
                     "offset": offset,
                 },
+                timeout=DEFAULT_HTTP_TIMEOUT,
             ),
             max_retries=max_retries,
         )

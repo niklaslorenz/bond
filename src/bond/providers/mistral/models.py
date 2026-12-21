@@ -2,7 +2,7 @@ import requests
 
 from bond.endpoints.models import BaseModelCard
 from bond.providers.mistral.config import MistralConfig
-from bond.util import http_retry_loop, resolve_api_key
+from bond.util import DEFAULT_HTTP_TIMEOUT, http_retry_loop, resolve_api_key
 
 
 class MistralModels:
@@ -13,7 +13,9 @@ class MistralModels:
     def retrieve_model(self, id: str, max_retries: int = 3) -> BaseModelCard:
         response = http_retry_loop(
             lambda: requests.get(
-                f"https://api.mistral.ai/v1/models/{id}", headers=self.headers
+                f"https://api.mistral.ai/v1/models/{id}",
+                headers=self.headers,
+                timeout=DEFAULT_HTTP_TIMEOUT,
             ),
             max_retries,
         )
@@ -22,7 +24,9 @@ class MistralModels:
     def list_models(self, max_retries: int = 3) -> list[BaseModelCard]:
         response = http_retry_loop(
             lambda: requests.get(
-                f"https://api.mistral.ai/v1/models", headers=self.headers
+                f"https://api.mistral.ai/v1/models",
+                headers=self.headers,
+                timeout=DEFAULT_HTTP_TIMEOUT,
             ),
             max_retries,
         )

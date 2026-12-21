@@ -6,7 +6,7 @@ from pydantic import BaseModel
 
 from bond.endpoints.models import BaseModelCard, ModelCapabilities
 from bond.providers.ollama.config import OllamaConfig
-from bond.util import http_retry_loop, resolve_api_key
+from bond.util import DEFAULT_HTTP_TIMEOUT, http_retry_loop, resolve_api_key
 
 
 class OllamaModelCard(BaseModel):
@@ -48,7 +48,10 @@ class OllamaModels:
 
     def retrieve_model(self, id: str, max_retries: int = 3) -> BaseModelCard:
         response = http_retry_loop(
-            lambda: requests.get(urljoin(self.config.base_url, f"v1/models/{id}")),
+            lambda: requests.get(
+                urljoin(self.config.base_url, f"v1/models/{id}"),
+                timeout=DEFAULT_HTTP_TIMEOUT,
+            ),
             max_retries=max_retries,
         )
         ollama_card = OllamaModelCard.model_validate_json(response.json())
@@ -56,7 +59,10 @@ class OllamaModels:
 
     def list_models(self, max_retries: int = 3) -> list[BaseModelCard]:
         response = http_retry_loop(
-            lambda: requests.get(urljoin(self.config.base_url, f"v1/models/")),
+            lambda: requests.get(
+                urljoin(self.config.base_url, f"v1/models/"),
+                timeout=DEFAULT_HTTP_TIMEOUT,
+            ),
             max_retries=max_retries,
         )
         json = response.json()

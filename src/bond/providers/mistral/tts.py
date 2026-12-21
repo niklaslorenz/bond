@@ -6,7 +6,7 @@ from pydantic import BaseModel
 
 from bond.endpoints.tts import TTSResponse
 from bond.providers.mistral.config import MistralConfig
-from bond.util import http_retry_loop, resolve_api_key
+from bond.util import DEFAULT_HTTP_TIMEOUT, http_retry_loop, resolve_api_key
 
 
 class MistralTTSResponse(BaseModel):
@@ -45,6 +45,7 @@ class MistralTTS:
                 headers=self.headers,
                 json=payload,
                 stream=False,
+                timeout=DEFAULT_HTTP_TIMEOUT,
             ),
             max_retries=max_retries,
         )

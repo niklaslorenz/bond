@@ -11,6 +11,7 @@ import requests
 from pydantic import BaseModel
 
 from bond.util import (
+    MAX_RETRY_AFTER_SECONDS,
     UtcDateTime,
     http_retry_loop,
     parse_sse_stream,
@@ -146,6 +147,74 @@ class TestHttpRetryLoop:
         assert callback.call_count == 3
         assert mock_sleep.call_count == 2
         last.raise_for_status.assert_called_once_with()
+
+    def test_retry_after_is_capped_at_max(self):
+        """A huge Retry-After header (e.g. 3600) must not stall the caller."""
+        with patch("bond.util.sleep") as mock_sleep:
+            callback = MagicMock(
+                side_effect=[
+                    make_response(429, headers={"Retry-After": "3600"}),
+                    make_response(200),
+                ]
+            )
+            http_retry_loop(callback, max_retries=3)
+        mock_sleep.assert_called_once_with(MAX_RETRY_AFTER_SECONDS)
+
+    def test_far_future_http_date_retry_after_is_capped(self):
+        from email.utils import formatdate
+        from time import time
+
+        with patch("bond.util.sleep") as mock_sleep:
+            callback = MagicMock(
+                side_effect=[
+                    make_response(
+                        503,
+                        headers={"Retry-After": formatdate(time() + 3600, usegmt=True)},
+                    ),
+                    make_response(200),
+                ]
+            )
+            http_retry_loop(callback, max_retries=3)
+        slept = mock_sleep.call_args.args[0]
+        assert slept <= MAX_RETRY_AFTER_SECONDS
+
+    def test_connection_error_is_retried(self):
+        with patch("bond.util.sleep") as mock_sleep:
+            callback = MagicMock(
+                side_effect=[requests.ConnectionError("stalled"), make_response(200)]
+            )
+            response = http_retry_loop(callback, max_retries=3)
+        assert response.status_code == 200
+        assert callback.call_count == 2
+        assert mock_sleep.call_count == 1
+
+    def test_timeout_is_retried(self):
+        with patch("bond.util.sleep") as mock_sleep:
+            callback = MagicMock(
+                side_effect=[
+                    requests.Timeout("read timed out"),
+                    make_response(200),
+                ]
+            )
+            response = http_retry_loop(callback, max_retries=3)
+        assert response.status_code == 200
+        assert callback.call_count == 2
+        assert mock_sleep.call_count == 1
+
+    def test_connection_error_max_retries_exceeded_raises(self):
+        with patch("bond.util.sleep"):
+            callback = MagicMock(side_effect=requests.ConnectionError("stalled"))
+            with pytest.raises(requests.ConnectionError):
+                http_retry_loop(callback, max_retries=2)
+        assert callback.call_count == 3
+
+    def test_non_connection_exception_propagates_immediately(self):
+        with patch("bond.util.sleep") as mock_sleep:
+            callback = MagicMock(side_effect=ValueError("bug"))
+            with pytest.raises(ValueError):
+                http_retry_loop(callback, max_retries=3)
+        callback.assert_called_once_with()
+        mock_sleep.assert_not_called()
 
 
 class TestResolveApiKey:

@@ -24,7 +24,7 @@ from bond.endpoints.chat_completions import (
 )
 from bond.providers.ollama.config import OllamaConfig
 from bond.tools.tool import Tool
-from bond.util import http_retry_loop, resolve_api_key
+from bond.util import DEFAULT_HTTP_TIMEOUT, http_retry_loop, resolve_api_key
 
 from . import logger
 
@@ -197,6 +197,7 @@ class OllamaChatCompletions:
                 headers=self.headers,
                 json=payload,
                 stream=False,
+                timeout=DEFAULT_HTTP_TIMEOUT,
             ),
             max_retries=max_retries,
         )

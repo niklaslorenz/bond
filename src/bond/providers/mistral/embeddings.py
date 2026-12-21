@@ -5,7 +5,7 @@ from pydantic import BaseModel
 
 from bond.endpoints.embeddings import EmbeddingResponse
 from bond.providers.mistral.config import MistralConfig
-from bond.util import http_retry_loop, resolve_api_key
+from bond.util import DEFAULT_HTTP_TIMEOUT, http_retry_loop, resolve_api_key
 
 
 class MistralEmbeddingUsageInfo(BaseModel):
@@ -58,6 +58,7 @@ class MistralEmbeddings:
                 "https://api.mistral.ai/v1/embeddings",
                 headers=self.headers,
                 json=payload,
+                timeout=DEFAULT_HTTP_TIMEOUT,
             ),
             max_retries=max_retries,
         )
