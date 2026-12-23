@@ -8,6 +8,7 @@ import asyncio
 import logging
 import threading
 from collections.abc import Callable
+from dataclasses import dataclass
 from unittest.mock import MagicMock
 
 import pytest
@@ -25,6 +26,8 @@ from bond.behaviours.async_turn_event import (
     AsyncTurnToolReturnEvent,
 )
 from bond.conversation.conversation import Conversation
+from bond.events import Event, EventBus
+from bond.subsystems.base import Subsystem
 from bond.conversation.types import (
     AssistantConversationMessage,
     AssistantMessage,
@@ -59,6 +62,7 @@ def make_persona(
     name: str,
     available_skills: list[str] | None = None,
     active_skills: list[str] | None = None,
+    subsystems: list | None = None,
 ):
     runtime = MagicMock()
     runtime.build_toolbox = lambda names: Toolbox([PythonToolset(n, []) for n in names])
@@ -73,6 +77,7 @@ def make_persona(
         memory=MagicMock(),
         toolsets=[],
         runtime=runtime,
+        subsystems=subsystems or [],
     )
 
 
@@ -313,6 +318,87 @@ class TestPersonaAndConversationSwitching:
         assert loop._skill_toolbox.has_tool("s2_tool")
         assert set(loop._loaded_skill_toolsets) == {"s2"}
         assert context.conversation is conv2
+
+
+class TestEventBus:
+    """The loop owns the event bus, hands it to the persona's subsystems,
+    and clears it on persona change so stale subscriptions never fire."""
+
+    @dataclass
+    class PingEvent(Event):
+        pass
+
+    class BusSubsystem(Subsystem):
+        type = "bus_dummy"
+
+        def __init__(self):
+            self.bus = None
+
+        @classmethod
+        def from_config(cls, config, runtime):
+            return cls()
+
+        def get_system_message_metadata(self, conversation):
+            return None
+
+        def set_event_bus(self, event_bus):
+            self.bus = event_bus
+
+    def test_loop_exposes_event_bus_and_turn_shares_it(self, make_loop):
+        p = make_persona("default")
+        runtime = make_runtime({"default": p})
+        loop, _, _ = make_loop(runtime, Conversation())
+        assert isinstance(loop.event_bus, EventBus)
+        assert loop._agent_turn._event_bus is loop.event_bus
+
+    def test_subsystems_receive_bus_on_init(self, make_loop):
+        sub = TestEventBus.BusSubsystem()
+        p = make_persona("default", subsystems=[sub])
+        runtime = make_runtime({"default": p})
+        loop, _, _ = make_loop(runtime, Conversation())
+        assert sub.bus is loop.event_bus
+
+    def test_set_persona_clears_bus_and_hands_it_to_new_subsystems(self, make_loop):
+        old_sub = TestEventBus.BusSubsystem()
+        new_sub = TestEventBus.BusSubsystem()
+        p1 = make_persona("default", subsystems=[old_sub])
+        p2 = make_persona("other", subsystems=[new_sub])
+        runtime = make_runtime({"default": p1, "other": p2})
+        loop, _, _ = make_loop(runtime, Conversation())
+
+        received = []
+        loop.event_bus.subscribe(TestEventBus.PingEvent, received.append)
+
+        async def scenario():
+            await loop.set_persona("other")
+
+        run(scenario())
+
+        assert new_sub.bus is loop.event_bus
+        assert loop._agent_turn._event_bus is loop.event_bus
+        # old subscription was cleared by the persona change
+        assert loop.event_bus.get_subscribers(TestEventBus.PingEvent) == []
+        loop.event_bus.emit(TestEventBus.PingEvent())
+        assert received == []
+
+    def test_set_conversation_same_persona_keeps_subscriptions(self, make_loop):
+        sub = TestEventBus.BusSubsystem()
+        p = make_persona("default", subsystems=[sub])
+        runtime = make_runtime({"default": p})
+        loop, _, _ = make_loop(runtime, Conversation())
+
+        received = []
+        loop.event_bus.subscribe(TestEventBus.PingEvent, received.append)
+
+        async def scenario():
+            await loop.set_conversation(Conversation())
+
+        run(scenario())
+
+        assert loop.event_bus.get_subscribers(TestEventBus.PingEvent) == [received.append]
+        assert sub.bus is loop.event_bus  # not re-handed, same persona
+        loop.event_bus.emit(TestEventBus.PingEvent())
+        assert len(received) == 1
 
 
 class TestGuardsAndRelease:

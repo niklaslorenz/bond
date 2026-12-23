@@ -13,6 +13,7 @@ from bond.conversation.types import (
     TextChunk,
     Turn,
 )
+from bond.events import EpisodeArchivedEvent, Event, EventBus, TurnCompletedEvent
 from bond.endpoints.chat_completions import CompletionChunk
 from bond.observable import Observable
 from bond.persona import Persona
@@ -41,6 +42,7 @@ class AsyncAgentTurn:
         allow_shell_executions: bool,
         runtime: BondRuntime | None = None,
         loop: asyncio.AbstractEventLoop | None = None,
+        event_bus: EventBus | None = None,
     ):
         self._lock = asyncio.Lock()
         self._persona = persona
@@ -48,6 +50,9 @@ class AsyncAgentTurn:
         self._event_queue = event_queue
         self._loop = loop or asyncio.get_event_loop()
         self._runtime = runtime or BondRuntime.get_instance()
+        # The loop passes its own bus so subsystem subscriptions survive turn
+        # rebuilds; standalone turns (tests) get a private one.
+        self._event_bus = event_bus or EventBus()
         self._generation = persona.generation
         self._tts = persona.tts
 
@@ -194,6 +199,7 @@ class AsyncAgentTurn:
                     f"on_turn_completed failed for subsystem '{subsystem.type}': "
                     f"({type(e)}): {e}"
                 )
+        await self._emit_event(TurnCompletedEvent(conversation=conversation, turn=turn))
         await self._fire_episode_archived_hooks(conversation, archived_before)
 
     async def _fire_episode_archived_hooks(
@@ -224,6 +230,28 @@ class AsyncAgentTurn:
                         f"on_episode_archived failed for subsystem '{subsystem.type}': "
                         f"({type(e)}): {e}"
                     )
+            await self._emit_event(
+                EpisodeArchivedEvent(conversation=conversation, episode=episode)
+            )
+
+    async def _emit_event(self, event: Event) -> None:
+        """Dispatch ``event`` on the event bus in an executor thread (handlers
+        are sync and may do blocking work), with the same timeout policy as
+        the subsystem hooks. Bus handler failures are isolated inside
+        ``EventBus.emit`` and never propagate here."""
+        try:
+            await asyncio.wait_for(
+                self._loop.run_in_executor(None, self._event_bus.emit, event),
+                timeout=SUBSYSTEM_HOOK_TIMEOUT_SECONDS,
+            )
+        except TimeoutError:
+            logger.error(
+                f"emit of '{type(event).type}' timed out after "
+                f"{SUBSYSTEM_HOOK_TIMEOUT_SECONDS}s; the emit thread may still "
+                "be running in the background"
+            )
+        except Exception as e:
+            logger.error(f"emit of '{type(event).type}' failed: ({type(e)}): {e}")
 
     @staticmethod
     def _archived_episode_ids(conversation: Conversation) -> set[str]:

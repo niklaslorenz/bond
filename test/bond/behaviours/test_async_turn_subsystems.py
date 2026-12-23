@@ -6,6 +6,7 @@ detection; summarize() routes to the summarization subsystem."""
 
 import asyncio
 import time
+from dataclasses import dataclass
 from unittest.mock import MagicMock
 
 from returns.result import Failure, Success
@@ -15,6 +16,7 @@ from bond.behaviours.async_turn import AsyncAgentTurn
 from bond.capabilities.generation import GenerationTriggers
 from bond.capabilities.types import SystemMessageMetadata
 from bond.conversation.conversation import Conversation
+from bond.events import EpisodeArchivedEvent, Event, EventBus, TurnCompletedEvent
 from bond.conversation.types import (
     AssistantConversationMessage,
     AssistantMessage,
@@ -192,7 +194,7 @@ class HookSubsystem(Subsystem):
         self.archive_calls.append((conversation, episode))
 
 
-def make_turn_runner(persona: Persona):
+def make_turn_runner(persona: Persona, event_bus: EventBus | None = None):
     """Returns an async callable running the hook helpers on a real loop."""
 
     async def main():
@@ -205,6 +207,7 @@ def make_turn_runner(persona: Persona):
             allow_shell_executions=False,
             runtime=MagicMock(),
             loop=loop,
+            event_bus=event_bus,
         )
 
     return main
@@ -406,3 +409,143 @@ class TestHookWatchdog:
         result = asyncio.run(main())
         assert isinstance(result, Failure)
         assert "timed out" in result.failure()
+
+
+@dataclass
+class SubsystemPingEvent(Event):
+    payload: str
+
+
+class TestEventBusWiring:
+    """The turn emits TurnCompletedEvent / EpisodeArchivedEvent on the bus
+    it was given, and subsystems can talk to each other through that bus."""
+
+    def test_standalone_turn_gets_private_bus(self):
+        persona = make_persona([])
+
+        async def main():
+            at = await make_turn_runner(persona)()
+            return at._event_bus
+
+        bus = asyncio.run(main())
+        assert isinstance(bus, EventBus)
+
+    def test_turn_completed_event_emitted_after_hooks(self):
+        order: list[str] = []
+
+        class OrderSub(HookSubsystem):
+            type = "order"
+
+            def on_turn_completed(self, conversation, turn):
+                order.append("hook")
+                super().on_turn_completed(conversation, turn)
+
+        subs = [OrderSub()]
+        persona = make_persona(subs)
+        conv = Conversation()
+        turn = make_turn()
+        bus = EventBus()
+        events: list[TurnCompletedEvent] = []
+
+        def on_turn_completed_event(e: TurnCompletedEvent):
+            events.append(e)
+            order.append("event")
+
+        bus.subscribe(TurnCompletedEvent, on_turn_completed_event)
+
+        async def main():
+            at = await make_turn_runner(persona, event_bus=bus)()
+            await at._fire_turn_completed_hooks(conv, turn)
+
+        asyncio.run(main())
+        assert subs[0].turn_calls == [(conv, turn)]  # hook ran
+        assert len(events) == 1
+        assert events[0].conversation is conv
+        assert events[0].turn is turn
+        assert order == ["hook", "event"]  # event fires after the hooks
+
+    def test_episode_archived_event_emitted_per_newly_archived(self):
+        sub = HookSubsystem()
+        persona = make_persona([sub])
+        conv = Conversation()
+        conv.add_turn(make_turn())
+        conv.archive_turns(1, "", "summary")
+        conv.add_turn(make_turn())
+        assert conv.episodes[0].is_finished
+        archived_id = conv.episodes[0].episode_id
+
+        bus = EventBus()
+        events: list[EpisodeArchivedEvent] = []
+        bus.subscribe(EpisodeArchivedEvent, events.append)
+
+        async def main():
+            at = await make_turn_runner(persona, event_bus=bus)()
+            # snapshot taken after the archive -> the finished episode counts as new
+            await at._fire_episode_archived_hooks(conv, set())
+
+        asyncio.run(main())
+        assert len(events) == 1
+        assert events[0].episode.episode_id == archived_id
+        assert events[0].conversation is conv
+
+    def test_subsystem_to_subsystem_via_bus(self):
+        """One subsystem emits a custom event from its hook; another
+        subsystem, subscribed on the same bus, receives it."""
+
+        class Emitter(HookSubsystem):
+            type = "emitter"
+
+            def on_turn_completed(self, conversation, turn):
+                super().on_turn_completed(conversation, turn)
+                assert self.event_bus is not None
+                self.event_bus.emit(SubsystemPingEvent(payload="ping"))
+
+        class Listener(HookSubsystem):
+            type = "listener"
+
+            def __init__(self):
+                super().__init__()
+                self.pings: list[str] = []
+
+            def set_event_bus(self, event_bus):
+                super().set_event_bus(event_bus)
+                event_bus.subscribe(SubsystemPingEvent, self._on_ping)
+
+            def _on_ping(self, event: SubsystemPingEvent):
+                self.pings.append(event.payload)
+
+        listener = Listener()
+        emitter = Emitter()
+        persona = make_persona([emitter, listener])
+        conv = Conversation()
+        turn = make_turn()
+        bus = EventBus()
+        emitter.set_event_bus(bus)
+        listener.set_event_bus(bus)
+        turn_events: list[TurnCompletedEvent] = []
+        bus.subscribe(TurnCompletedEvent, turn_events.append)
+
+        async def main():
+            at = await make_turn_runner(persona, event_bus=bus)()
+            await at._fire_turn_completed_hooks(conv, turn)
+
+        asyncio.run(main())
+        assert listener.pings == ["ping"]  # custom event delivered across subsystems
+        assert len(turn_events) == 1  # lifecycle event also went out on the same bus
+
+    def test_failing_bus_handler_does_not_break_turn(self):
+        persona = make_persona([HookSubsystem()])
+        conv = Conversation()
+        turn = make_turn()
+        bus = EventBus()
+
+        def bad(event):
+            raise RuntimeError("boom")
+
+        bus.subscribe(TurnCompletedEvent, bad)
+
+        async def main():
+            at = await make_turn_runner(persona, event_bus=bus)()
+            await at._fire_turn_completed_hooks(conv, turn)  # must not raise
+
+        asyncio.run(main())

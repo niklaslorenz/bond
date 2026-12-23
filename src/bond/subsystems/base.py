@@ -12,9 +12,17 @@ which the agent loop calls (via executor, in persona config order, with
 per-subsystem error isolation) after each turn / whenever an episode was
 archived (e.g. by summarization).
 
-This module has no runtime bond imports (``Conversation``/``Turn``/``Episode``
-are TYPE_CHECKING only) so it can be imported from anywhere without import
-cycles.
+For subsystem-to-subsystem interaction, subsystems receive the agent loop's
+:class:`bond.events.EventBus` via :meth:`Subsystem.set_event_bus` (called by
+the loop whenever the persona — and thus the subsystem instances — is
+rebuilt; the bus is cleared on persona change, so stale subscriptions die with
+the old persona). Subsystems subscribe to event classes
+(:meth:`bond.events.EventBus.subscribe`) and emit them
+(:meth:`bond.events.EventBus.emit`).
+
+This module has no runtime bond imports (``Conversation``/``Turn``/``Episode``/
+``EventBus`` are TYPE_CHECKING only) so it can be imported from anywhere
+without import cycles.
 """
 
 from __future__ import annotations
@@ -27,6 +35,7 @@ from bond.capabilities.types import SystemMessageMetadata
 if TYPE_CHECKING:
     from bond.conversation.conversation import Conversation
     from bond.conversation.types import Episode, Turn
+    from bond.events import EventBus
     from bond.runtime import BondRuntime
 
 
@@ -80,3 +89,16 @@ class Subsystem(ABC):
         and after the turn. Default: no-op.
         """
         ...
+
+    def set_event_bus(self, event_bus: "EventBus") -> None:
+        """Called by the agent loop with its event bus whenever this
+        subsystem's persona is (re)built — the place to subscribe to events
+        via :meth:`bond.events.EventBus.subscribe`. Default: store the bus so
+        hooks can emit/subscribe through :attr:`event_bus`."""
+        self._event_bus = event_bus
+
+    @property
+    def event_bus(self) -> "EventBus | None":
+        """The agent loop's event bus, set via :meth:`set_event_bus`
+        (``None`` before the loop assigned one)."""
+        return getattr(self, "_event_bus", None)

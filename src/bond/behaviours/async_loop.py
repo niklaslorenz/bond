@@ -22,6 +22,7 @@ from bond.behaviours.types import (
 )
 from bond.capabilities.generation import GenerationTriggers
 from bond.conversation.conversation import Conversation
+from bond.events import EventBus
 from bond.conversation.types import (
     FunctionCall,
     TextChunk,
@@ -85,6 +86,11 @@ class AsyncAgentLoop:
         self._pause_depth = 0
         self._loop_status: Observable[LoopStatus] = Observable("Stopped")
 
+        # Event bus for subsystem-to-subsystem interaction. Cleared in
+        # _reconcile_state() whenever the persona changes, so stale subsystems
+        # of the old persona never receive events of the new one.
+        self._event_bus = EventBus()
+
         # Derived state, (re)built by _reconcile_state() from self._conversation
         self._persona_id: str | None = None
         self._persona: Persona | None = None
@@ -108,6 +114,13 @@ class AsyncAgentLoop:
     def persona(self) -> Persona:
         assert self._persona is not None
         return self._persona
+
+    @property
+    def event_bus(self) -> EventBus:
+        """The loop's event bus, shared with the current persona's
+        subsystems (via ``Subsystem.set_event_bus``). Cleared on persona
+        change."""
+        return self._event_bus
 
     async def set_persona(self, persona_id: str):
         async with self.pause():
@@ -383,6 +396,12 @@ class AsyncAgentLoop:
                 self._persona.release()
             if self._persona_toolbox is not None:
                 self._persona_toolbox.release()
+            # Drop subscriptions of the old persona's subsystems before the
+            # new subsystems get the bus, so stale handlers never fire.
+            self._event_bus.clear()
+
+            for subsystem in persona.subsystems:
+                subsystem.set_event_bus(self._event_bus)
 
             turn = AsyncAgentTurn(
                 persona,
@@ -392,6 +411,7 @@ class AsyncAgentLoop:
                 self._allow_shell_executions,
                 self._runtime,
                 self._event_loop,
+                event_bus=self._event_bus,
             )
             turn.turn_status.subscribe(self._on_turn_status_update)
 
