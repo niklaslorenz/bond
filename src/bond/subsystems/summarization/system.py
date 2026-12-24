@@ -16,6 +16,7 @@ from returns.result import Failure, Result, Success
 from bond.capabilities.instruct import InstructCapability
 from bond.capabilities.types import SystemMessageMetadata, TextMetadata
 from bond.conversation.conversation import Conversation
+from bond.events import EventBus, TurnCompletedEvent
 from bond.subsystems.base import Subsystem
 from bond.util import resolve_prompts
 
@@ -92,8 +93,11 @@ class Summarization(Subsystem):
         # Summaries travel via episode prefix summaries, not the system message.
         return None
 
-    def on_turn_completed(self, conversation: Conversation, turn) -> None:
-        result = self.summarize_episode(conversation, force=False)
+    def on_register(self, event_bus: EventBus) -> None:
+        event_bus.subscribe(TurnCompletedEvent, self._on_turn_completed)
+
+    def _on_turn_completed(self, event: TurnCompletedEvent) -> None:
+        result = self.summarize_episode(event.conversation, force=False)
         if isinstance(result, Failure):
             logger.warning(f"Summarization failed: {result.failure()}")
 

@@ -19,6 +19,7 @@ from bond.capabilities.instruct import InstructCapability
 from bond.capabilities.types import SystemMessageMetadata, TextMetadata
 from bond.conversation.conversation import Conversation
 from bond.conversation.types import TextChunk, ThinkChunk, Turn
+from bond.events import EventBus, TurnCompletedEvent
 from bond.subsystems.base import Subsystem
 from bond.util import resolve_prompts
 
@@ -79,8 +80,11 @@ class ThoughtCondensation(Subsystem):
         # Condensates live on the assistant message, not in the system message.
         return None
 
-    def on_turn_completed(self, conversation: Conversation, turn: Turn) -> None:
-        result = self.condense_thoughts(conversation, turn, force=False)
+    def on_register(self, event_bus: EventBus) -> None:
+        event_bus.subscribe(TurnCompletedEvent, self._on_turn_completed)
+
+    def _on_turn_completed(self, event: TurnCompletedEvent) -> None:
+        result = self.condense_thoughts(event.conversation, event.turn, force=False)
         if isinstance(result, Failure):
             logger.warning(f"Thought condensation failed: {result.failure()}")
 

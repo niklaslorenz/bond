@@ -191,7 +191,7 @@ class TestLifecycleEvents:
         assert len(episodes) == 1 and episodes[0].type == "episode_archived"
 
 
-class TestSubsystemEventBusHook:
+class TestRegister:
     def _dummy(self) -> Subsystem:
         class Dummy(Subsystem):
             type = "dummy"
@@ -205,20 +205,54 @@ class TestSubsystemEventBusHook:
 
         return Dummy()
 
-    def test_event_bus_is_none_before_set(self):
+    def test_event_bus_is_none_before_register(self):
         assert self._dummy().event_bus is None
 
-    def test_set_event_bus_stores_bus(self):
-        sub = self._dummy()
-        bus = EventBus()
-        sub.set_event_bus(bus)
-        assert sub.event_bus is bus
+    def test_register_stores_bus_and_calls_on_register(self):
+        calls = []
 
-    def test_subsystem_can_subscribe_via_received_bus(self):
-        sub = self._dummy()
+        class Dummy(Subsystem):
+            type = "dummy"
+
+            @classmethod
+            def from_config(cls, config, runtime):
+                return cls()
+
+            def get_system_message_metadata(self, conversation):
+                return None
+
+            def on_register(self, event_bus):
+                calls.append(event_bus)
+
+        sub = Dummy()
         bus = EventBus()
-        sub.set_event_bus(bus)
-        received = []
-        bus.subscribe(CustomEvent, received.append)
+        sub.register(bus)
+        assert sub.event_bus is bus  # stored by register, no super() needed
+        assert calls == [bus]
+
+    def test_on_register_default_is_noop(self):
+        self._dummy().register(EventBus())  # must not raise
+
+    def test_subsystem_can_subscribe_in_on_register(self):
+        class Dummy(Subsystem):
+            type = "dummy"
+
+            @classmethod
+            def from_config(cls, config, runtime):
+                return cls()
+
+            def get_system_message_metadata(self, conversation):
+                return None
+
+            def on_register(self, event_bus):
+                event_bus.subscribe(CustomEvent, self._on_custom)
+
+            def _on_custom(self, event):
+                self.received.append(event.payload)
+
+        sub = Dummy()
+        sub.received = []
+        bus = EventBus()
+        sub.register(bus)
         bus.emit(CustomEvent(payload="x"))
-        assert len(received) == 1
+        assert sub.received == ["x"]

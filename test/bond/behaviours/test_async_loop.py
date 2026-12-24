@@ -341,7 +341,7 @@ class TestEventBus:
         def get_system_message_metadata(self, conversation):
             return None
 
-        def set_event_bus(self, event_bus):
+        def on_register(self, event_bus):
             self.bus = event_bus
 
     def test_loop_exposes_event_bus_and_turn_shares_it(self, make_loop):

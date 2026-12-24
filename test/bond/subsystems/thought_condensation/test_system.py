@@ -19,6 +19,7 @@ from bond.conversation.types import (
     UserConversationMessage,
     UserMessage,
 )
+from bond.events import EventBus, TurnCompletedEvent
 from bond.subsystems.base import Subsystem
 from bond.subsystems.thought_condensation.system import (
     ThoughtCondensation,
@@ -220,19 +221,27 @@ class TestCondenseThoughts:
         assert turn.assistant_response.condensed_thoughts is None
 
 
-class TestOnTurnCompleted:
-    def test_hook_condenses(self):
+class TestTurnCompletedEvent:
+    """The subsystem subscribes in on_register; emitting TurnCompletedEvent
+    on the bus drives condensation."""
+
+    def _fire(self, sub, conv, turn):
+        bus = EventBus()
+        sub.register(bus)
+        bus.emit(TurnCompletedEvent(conversation=conv, turn=turn))
+
+    def test_event_condenses(self):
         thoughts = "x" * 400
         turn = make_turn(thoughts=thoughts)
         instruct = MockInstruct()
         sub = make_subsystem(instruct=instruct)
-        sub.on_turn_completed(make_conversation(turn), turn)
+        self._fire(sub, make_conversation(turn), turn)
         assert turn.assistant_response.condensed_thoughts == "condensed!"
 
-    def test_hook_swallows_failure(self):
+    def test_event_handler_swallows_failure(self):
         thoughts = "x" * 400
         turn = make_turn(thoughts=thoughts)
         instruct = MockInstruct([Failure("boom")])
         sub = make_subsystem(instruct=instruct)
-        sub.on_turn_completed(make_conversation(turn), turn)  # must not raise
+        self._fire(sub, make_conversation(turn), turn)  # logged, not raised
         assert turn.assistant_response.condensed_thoughts is None

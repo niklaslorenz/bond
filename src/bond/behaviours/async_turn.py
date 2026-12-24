@@ -23,13 +23,13 @@ from bond.tools.tool import Tool, ToolCallContext
 
 logger = logging.getLogger(__name__)
 
-#: Upper bound for a single subsystem lifecycle hook (``on_turn_completed`` /
-#: ``on_episode_archived`` / manual ``summarize``). Hooks run in executor
-#: threads and cannot be killed, so this only stops *waiting* on them: on
-#: timeout the turn completes normally and the abandoned thread is logged.
-#: Without it, a hung hook (e.g. a stalled provider HTTP call) would hold
-#: the turn lock forever and freeze the whole agent loop in "Post-processing".
-SUBSYSTEM_HOOK_TIMEOUT_SECONDS = 900.0
+#: Upper bound for a single event emission on the event bus (and for the
+#: manual ``summarize`` call). Emits run in executor threads and cannot be
+#: killed, so this only stops *waiting* on them: on timeout the turn
+#: completes normally and the abandoned thread is logged. Without it, a hung
+#: handler (e.g. a stalled provider HTTP call) would hold the turn lock
+#: forever and freeze the whole agent loop in "Post-processing".
+EVENT_EMIT_TIMEOUT_SECONDS = 900.0
 
 
 class AsyncAgentTurn:
@@ -95,7 +95,7 @@ class AsyncAgentTurn:
                 )
                 conversation.add_turn(turn)
                 self._turn_status.value = "Post-processing"
-                await self._fire_turn_completed_hooks(conversation, turn)
+                await self._post_process_turn(conversation, turn)
                 logger.debug("Finished Agent Turn")
                 return Success(turn)
             except asyncio.CancelledError:
@@ -169,40 +169,21 @@ class AsyncAgentTurn:
             )
             return Success((message, usage))
 
-    async def _fire_turn_completed_hooks(
+    async def _post_process_turn(
         self, conversation: Conversation, turn: Turn
     ) -> None:
-        """Run ``on_turn_completed`` on every subsystem in persona config order,
-        then fire ``on_episode_archived`` for episodes that became finished.
-
-        Each subsystem runs in the executor and is isolated: a failing hook is
-        logged and does not affect the others. Archive detection uses an
-        episode-id snapshot diff, not hook return values.
+        """Post-turn processing: emit ``TurnCompletedEvent`` (subsystems do
+        their after-turn work via the handlers they registered in
+        ``on_register``, dispatched in persona config order), then emit one
+        ``EpisodeArchivedEvent`` per episode that became finished during that
+        emit. Archive detection uses an episode-id snapshot diff, not handler
+        return values.
         """
         archived_before = self._archived_episode_ids(conversation)
-        for subsystem in self._persona.subsystems:
-            try:
-                await asyncio.wait_for(
-                    self._loop.run_in_executor(
-                        None, subsystem.on_turn_completed, conversation, turn
-                    ),
-                    timeout=SUBSYSTEM_HOOK_TIMEOUT_SECONDS,
-                )
-            except TimeoutError:
-                logger.error(
-                    f"on_turn_completed timed out after {SUBSYSTEM_HOOK_TIMEOUT_SECONDS}s "
-                    f"for subsystem '{subsystem.type}'; the hook thread may still be "
-                    "running in the background"
-                )
-            except Exception as e:
-                logger.error(
-                    f"on_turn_completed failed for subsystem '{subsystem.type}': "
-                    f"({type(e)}): {e}"
-                )
         await self._emit_event(TurnCompletedEvent(conversation=conversation, turn=turn))
-        await self._fire_episode_archived_hooks(conversation, archived_before)
+        await self._emit_archived_events(conversation, archived_before)
 
-    async def _fire_episode_archived_hooks(
+    async def _emit_archived_events(
         self, conversation: Conversation, archived_before: set[str]
     ) -> None:
         newly_archived = [
@@ -211,43 +192,24 @@ class AsyncAgentTurn:
             if episode.is_finished and episode.episode_id not in archived_before
         ]
         for episode in newly_archived:
-            for subsystem in self._persona.subsystems:
-                try:
-                    await asyncio.wait_for(
-                        self._loop.run_in_executor(
-                            None, subsystem.on_episode_archived, conversation, episode
-                        ),
-                        timeout=SUBSYSTEM_HOOK_TIMEOUT_SECONDS,
-                    )
-                except TimeoutError:
-                    logger.error(
-                        f"on_episode_archived timed out after {SUBSYSTEM_HOOK_TIMEOUT_SECONDS}s "
-                        f"for subsystem '{subsystem.type}'; the hook thread may still be "
-                        "running in the background"
-                    )
-                except Exception as e:
-                    logger.error(
-                        f"on_episode_archived failed for subsystem '{subsystem.type}': "
-                        f"({type(e)}): {e}"
-                    )
             await self._emit_event(
                 EpisodeArchivedEvent(conversation=conversation, episode=episode)
             )
 
     async def _emit_event(self, event: Event) -> None:
         """Dispatch ``event`` on the event bus in an executor thread (handlers
-        are sync and may do blocking work), with the same timeout policy as
-        the subsystem hooks. Bus handler failures are isolated inside
-        ``EventBus.emit`` and never propagate here."""
+        are sync and may do blocking work), with the watchdog timeout. Bus
+        handler failures are isolated inside ``EventBus.emit`` and never
+        propagate here."""
         try:
             await asyncio.wait_for(
                 self._loop.run_in_executor(None, self._event_bus.emit, event),
-                timeout=SUBSYSTEM_HOOK_TIMEOUT_SECONDS,
+                timeout=EVENT_EMIT_TIMEOUT_SECONDS,
             )
         except TimeoutError:
             logger.error(
                 f"emit of '{type(event).type}' timed out after "
-                f"{SUBSYSTEM_HOOK_TIMEOUT_SECONDS}s; the emit thread may still "
+                f"{EVENT_EMIT_TIMEOUT_SECONDS}s; the emit thread may still "
                 "be running in the background"
             )
         except Exception as e:
@@ -265,8 +227,8 @@ class AsyncAgentTurn:
         self, conversation: Conversation, force: bool
     ) -> Result[int, str] | None:
         """Manually trigger episode summarization via the summarization
-        subsystem (the ``/summarize`` command path), then fire archive hooks
-        for any newly archived episodes."""
+        subsystem (the ``/summarize`` command path), then emit
+        ``EpisodeArchivedEvent`` for any newly archived episodes."""
         subsystem = next(
             (s for s in self._persona.subsystems if isinstance(s, Summarization)),
             None,
@@ -282,17 +244,17 @@ class AsyncAgentTurn:
                 self._loop.run_in_executor(
                     None, subsystem.summarize_episode, conversation, force
                 ),
-                timeout=SUBSYSTEM_HOOK_TIMEOUT_SECONDS,
+                timeout=EVENT_EMIT_TIMEOUT_SECONDS,
             )
         except TimeoutError:
             logger.error(
-                f"summarize_episode timed out after {SUBSYSTEM_HOOK_TIMEOUT_SECONDS}s; "
+                f"summarize_episode timed out after {EVENT_EMIT_TIMEOUT_SECONDS}s; "
                 "the summarization thread may still be running in the background"
             )
             result = Failure(
-                f"Summarization timed out after {SUBSYSTEM_HOOK_TIMEOUT_SECONDS}s"
+                f"Summarization timed out after {EVENT_EMIT_TIMEOUT_SECONDS}s"
             )
         if isinstance(result, Failure):
             logger.warning(f"Summarization failed: {result.failure()}")
-        await self._fire_episode_archived_hooks(conversation, archived_before)
+        await self._emit_archived_events(conversation, archived_before)
         return result

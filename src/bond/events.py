@@ -14,9 +14,9 @@ The bus reuses :class:`bond.registry.BaseRegistry` as its handler store:
 agent loop calls when the persona changes, so stale subsystems never receive
 events of a different persona.
 
-Handlers are synchronous (matching :class:`bond.observable.Observable` and
-the subsystem lifecycle hooks); emitters that must not block the event loop
-run ``emit`` in an executor. Subscribing the same handler to the same event
+Handlers are synchronous (matching :class:`bond.observable.Observable`);
+emitters that must not block the event loop run ``emit`` in an executor.
+Subscribing the same handler to the same event
 type twice is a no-op. A failing handler is logged and does not affect the
 others.
 
@@ -128,8 +128,8 @@ class EventBus(BaseRegistry[list[Callable[[Event], None]]]):
 
 @dataclass
 class TurnCompletedEvent(Event):
-    """Emitted by the agent turn after a turn was added to the conversation
-    and all ``on_turn_completed`` hooks ran."""
+    """Emitted by the agent turn after a turn was added to the conversation —
+    the post-turn signal subsystems subscribe to."""
 
     type: ClassVar[str] = "turn_completed"
     conversation: Conversation

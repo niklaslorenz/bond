@@ -118,7 +118,7 @@ class AsyncAgentLoop:
     @property
     def event_bus(self) -> EventBus:
         """The loop's event bus, shared with the current persona's
-        subsystems (via ``Subsystem.set_event_bus``). Cleared on persona
+        subsystems (via ``Subsystem.register``). Cleared on persona
         change."""
         return self._event_bus
 
@@ -401,7 +401,7 @@ class AsyncAgentLoop:
             self._event_bus.clear()
 
             for subsystem in persona.subsystems:
-                subsystem.set_event_bus(self._event_bus)
+                subsystem.register(self._event_bus)
 
             turn = AsyncAgentTurn(
                 persona,

@@ -7,7 +7,8 @@ from returns.result import Failure
 from bond.capabilities.instruct import InstructCapability
 from bond.capabilities.types import SystemMessageMetadata
 from bond.conversation.conversation import Conversation
-from bond.conversation.types import Episode, Turn
+from bond.conversation.types import Turn
+from bond.events import EpisodeArchivedEvent, EventBus
 from bond.subsystems.base import Subsystem
 from bond.subsystems.ems.tools import create_event, create_task, update_task
 from bond.subsystems.ems.types import (
@@ -97,8 +98,11 @@ class Ems(Subsystem):
             content=ems.task_list,
         )
 
-    def on_episode_archived(self, conversation: Conversation, episode: Episode) -> None:
-        self.consolidate(conversation)
+    def on_register(self, event_bus: EventBus) -> None:
+        event_bus.subscribe(EpisodeArchivedEvent, self._on_episode_archived)
+
+    def _on_episode_archived(self, event: EpisodeArchivedEvent) -> None:
+        self.consolidate(event.conversation)
 
     def consolidate(self, conversation: Conversation) -> None:
         """Preconsolidate the fresh turns and feed the merged entries into the

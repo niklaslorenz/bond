@@ -17,6 +17,7 @@ from bond.conversation.types import (
     UserConversationMessage,
     UserMessage,
 )
+from bond.events import EpisodeArchivedEvent, EventBus
 from bond.subsystems.base import Subsystem
 from bond.subsystems.ems.system import (
     Ems,
@@ -576,7 +577,7 @@ class TestPreconsolidateTurns:
         assert [t.description for t in conv.metadata.ems.task_list] == ["open task"]
         assert conv.metadata.ems.task_list[0].status == "finished"
 
-    def test_on_episode_archived_runs_consolidation(self):
+    def test_episode_archived_event_runs_consolidation(self):
         def run_both(turns_arg, instruction, **kwargs):
             if instruction == "extract tasks":
                 kwargs["tools"].call_tool(
@@ -605,7 +606,10 @@ class TestPreconsolidateTurns:
         conv.metadata.ems = EMSMetadata(task_list=[])
         conv.episodes.append(Episode(turns=[make_turn("a", "t1")]))
 
-        ems.on_episode_archived(conv, conv.last_episode)
+        # subsystem subscribes in on_register; emitting the event drives it
+        bus = EventBus()
+        ems.register(bus)
+        bus.emit(EpisodeArchivedEvent(conversation=conv, episode=conv.last_episode))
 
         entries = ems.consolidate_entries.call_args.args[0]
         assert [type(e).__name__ for e in entries] == ["TaskListItem", "EpisodicEvent"]

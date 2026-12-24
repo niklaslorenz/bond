@@ -18,6 +18,7 @@ from bond.conversation.types import (
     UserConversationMessage,
     UserMessage,
 )
+from bond.events import EventBus, TurnCompletedEvent
 from bond.subsystems.base import Subsystem
 from bond.subsystems.summarization.system import Summarization, SummarizationOptions
 
@@ -214,24 +215,35 @@ class TestSummarizeEpisode:
         assert block.title == "previous-context"
         assert block.text == "older summary"
 
-class TestHooks:
-    def test_on_turn_completed_summarizes_when_threshold_met(self):
+class TestTurnCompletedEvent:
+    """The subsystem subscribes in on_register; emitting TurnCompletedEvent
+    on the bus drives summarization."""
+
+    def _fire(self, sub: Summarization, conv: Conversation) -> None:
+        bus = EventBus()
+        sub.register(bus)
+        bus.emit(
+            TurnCompletedEvent(
+                conversation=conv, turn=conv.last_episode.last_turn
+            )
+        )
+
+    def test_summarizes_when_threshold_met(self):
         instruct = MockInstruct()
         conv = make_conversation(3, tokens=999)
         sub = make_subsystem(instruct)
-        sub.on_turn_completed(conv, conv.last_episode.last_turn)
+        self._fire(sub, conv)
         assert len(instruct.calls) == 1
 
-    def test_on_turn_completed_skips_below_threshold(self):
+    def test_skips_below_threshold(self):
         instruct = MockInstruct()
         conv = make_conversation(3, tokens=1)
         sub = make_subsystem(instruct)
-        sub.on_turn_completed(conv, conv.last_episode.last_turn)
+        self._fire(sub, conv)
         assert instruct.calls == []
 
-    def test_on_turn_completed_swallows_failures(self):
+    def test_swallows_failures(self):
         instruct = MockInstruct([Failure("boom")])
         conv = make_conversation(3, tokens=999)
         sub = make_subsystem(instruct)
-        # must not raise
-        sub.on_turn_completed(conv, conv.last_episode.last_turn)
+        self._fire(sub, conv)  # handler failure is logged, not raised

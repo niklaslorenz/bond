@@ -6,23 +6,19 @@ A subsystem (e.g. EMS with its task list) implements
 The agent loop collects these from all its subsystems on every generation and
 passes them to ``SystemMessageBuilder.render_system_message``.
 
-Subsystems can also do actual work via the lifecycle hooks
-:meth:`Subsystem.on_turn_completed` and :meth:`Subsystem.on_episode_archived`,
-which the agent loop calls (via executor, in persona config order, with
-per-subsystem error isolation) after each turn / whenever an episode was
-archived (e.g. by summarization).
+Subsystems can also do actual work when events are emitted on the event bus:
+the agent loop hands its
+:class:`bond.events.EventBus` to every subsystem via :meth:`Subsystem.register`
+(called whenever the persona — and thus the subsystem instances — is rebuilt;
+the bus is cleared on persona change, so stale subscriptions die with the old
+persona). :meth:`Subsystem.register` stores the bus and then calls
+:meth:`Subsystem.on_register`, which subclasses override to subscribe to event
+classes (:meth:`bond.events.EventBus.subscribe`) and from which they can also
+emit (:meth:`bond.events.EventBus.emit`) via :attr:`Subsystem.event_bus`.
 
-For subsystem-to-subsystem interaction, subsystems receive the agent loop's
-:class:`bond.events.EventBus` via :meth:`Subsystem.set_event_bus` (called by
-the loop whenever the persona — and thus the subsystem instances — is
-rebuilt; the bus is cleared on persona change, so stale subscriptions die with
-the old persona). Subsystems subscribe to event classes
-(:meth:`bond.events.EventBus.subscribe`) and emit them
-(:meth:`bond.events.EventBus.emit`).
-
-This module has no runtime bond imports (``Conversation``/``Turn``/``Episode``/
-``EventBus`` are TYPE_CHECKING only) so it can be imported from anywhere
-without import cycles.
+This module has no runtime bond imports (``Conversation``/``EventBus`` are
+TYPE_CHECKING only) so it can be imported from anywhere without import
+cycles.
 """
 
 from __future__ import annotations
@@ -34,7 +30,6 @@ from bond.capabilities.types import SystemMessageMetadata
 
 if TYPE_CHECKING:
     from bond.conversation.conversation import Conversation
-    from bond.conversation.types import Episode, Turn
     from bond.events import EventBus
     from bond.runtime import BondRuntime
 
@@ -69,36 +64,22 @@ class Subsystem(ABC):
         agent loop."""
         ...
 
-    def on_turn_completed(self, conversation: Conversation, turn: Turn) -> None:
-        """Lifecycle hook called after a turn was added to the conversation.
-
-        Runs in an executor, in persona config order, after every completed
-        agent turn; exceptions are caught and logged per subsystem so one
-        failing subsystem does not break the turn. Default: no-op.
-        """
-        ...
-
-    def on_episode_archived(
-        self, conversation: Conversation, episode: Episode
-    ) -> None:
-        """Lifecycle hook called when an episode was archived (e.g. its turns
-        were summarized and moved out of the active episode into
-        ``episode.summary``).
-
-        The agent loop detects archiving by diffing the episode list before
-        and after the turn. Default: no-op.
-        """
-        ...
-
-    def set_event_bus(self, event_bus: "EventBus") -> None:
+    def register(self, event_bus: "EventBus") -> None:
         """Called by the agent loop with its event bus whenever this
-        subsystem's persona is (re)built — the place to subscribe to events
-        via :meth:`bond.events.EventBus.subscribe`. Default: store the bus so
-        hooks can emit/subscribe through :attr:`event_bus`."""
+        subsystem's persona is (re)built. Stores the bus (see
+        :attr:`event_bus`) and then calls :meth:`on_register`."""
         self._event_bus = event_bus
+        self.on_register(event_bus)
+
+    def on_register(self, event_bus: "EventBus") -> None:
+        """Override to register event handlers on ``event_bus`` via
+        :meth:`bond.events.EventBus.subscribe`. No need to call ``super()`` —
+        :meth:`register` already stored the bus, so :attr:`event_bus` works
+        here. Default: no-op."""
+        ...
 
     @property
     def event_bus(self) -> "EventBus | None":
-        """The agent loop's event bus, set via :meth:`set_event_bus`
+        """The agent loop's event bus, set via :meth:`register`
         (``None`` before the loop assigned one)."""
         return getattr(self, "_event_bus", None)
