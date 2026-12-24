@@ -667,6 +667,22 @@ class TestBondRuntimeAccessors:
         assert runtime.get_conversations_path() == tmp_path / "convos"
         assert runtime.get_cache_path() == tmp_path / "cache"
         assert runtime.get_vector_stores_path() == tmp_path / "data" / "vector_stores"
+        assert runtime.get_data_dir() == tmp_path / "data"
+
+    def test_get_data_dir_dynamic_and_default(self, runtime: BondRuntime, tmp_path: Path, monkeypatch):
+        env = runtime.initialize_dynamic(
+            config_dir=tmp_path / "cfg", data_dir=tmp_path / "dyn", enable_plugins=False
+        )
+        assert isinstance(env, DynamicRuntimeEnvironment)
+        assert runtime.get_data_dir() == tmp_path / "dyn"
+
+        # ABC default (~/.local/share/bond) when a subclass doesn't override
+        monkeypatch.setattr(
+            Path, "expanduser", lambda self: tmp_path / str(self).replace("~", "home", 1)
+        )
+        assert RuntimeEnvironment.get_data_dir(object()) == (
+            tmp_path / "home" / ".local" / "share" / "bond"
+        )
 
     def test_get_toolset_unknown_raises(self, runtime: BondRuntime):
         runtime.initialize_static(

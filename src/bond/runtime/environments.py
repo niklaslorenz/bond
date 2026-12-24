@@ -65,6 +65,13 @@ class RuntimeEnvironment(ABC):
     @abstractmethod
     def get_vector_stores_path(self) -> Path: ...
 
+    def get_data_dir(self) -> Path:
+        """Base data directory (``~/.local/share/bond`` by default) for
+        persona-scoped and other persisted runtime data. Overridden by both
+        implementations to return the configured directory; the default keeps
+        direct constructions of the subclasses working without a data dir."""
+        return Path("~/.local/share/bond").expanduser().absolute()
+
 
 class StaticRuntimeEnvironment(RuntimeEnvironment):
     def __init__(
@@ -134,6 +141,9 @@ class StaticRuntimeEnvironment(RuntimeEnvironment):
 
     def get_vector_stores_path(self) -> Path:
         return self._data_dir / "vector_stores"
+
+    def get_data_dir(self) -> Path:
+        return self._data_dir
 
 
 class DynamicRuntimeEnvironment(RuntimeEnvironment):
@@ -255,3 +265,6 @@ class DynamicRuntimeEnvironment(RuntimeEnvironment):
 
     def get_vector_stores_path(self) -> Path:
         return self._data_base_dir / "vector_stores"
+
+    def get_data_dir(self) -> Path:
+        return self._data_base_dir

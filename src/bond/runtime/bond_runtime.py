@@ -175,6 +175,11 @@ class BondRuntime:
     def get_bond_config(self) -> BondConfig:
         return self._get_env().get_bond_config()
 
+    def get_data_dir(self) -> Path:
+        """Base data directory (``~/.local/share/bond`` by default) — where
+        persona-scoped persisted data (e.g. the EMS inbox) lives."""
+        return self._get_env().get_data_dir()
+
     def list_providers(self) -> list[str]:
         return self._get_env().list_providers()
 

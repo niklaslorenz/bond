@@ -1,5 +1,6 @@
 """Tests for bond.subsystems.ems.system (Ems)."""
 
+import json
 from unittest.mock import MagicMock
 
 import pytest
@@ -272,8 +273,42 @@ class TestEmsFromConfig:
             )
 
     def test_from_config_invalid_options_raises(self):
+        # extract_events present but missing the required "prompt" key
         with pytest.raises(Exception):
-            Ems.from_config({"type": "ems", "instruct": {"provider": "x"}}, MagicMock())
+            Ems.from_config(
+                {
+                    "type": "ems",
+                    "instruct": {"provider": "x"},
+                    "extract_events": {"iterations": 1},
+                },
+                MagicMock(),
+            )
+
+    def test_from_config_without_extraction_sections_needs_no_instruct(self):
+        """No extract_tasks/extract_events sections -> valid no-op EMS, no
+        provider required, and no inbox (extract_events absent)."""
+        runtime = MagicMock()
+        subsystem = Ems.from_config({"type": "ems"}, runtime)
+        assert isinstance(subsystem, Ems)
+        assert subsystem._options.extract_tasks is None
+        assert subsystem._options.extract_events is None
+        assert subsystem._instruct is None
+        runtime.get_provider.assert_not_called()
+
+    def test_from_config_passes_data_dir_from_runtime(self):
+        runtime = MagicMock()
+        provider = MagicMock()
+        provider.instruct.return_value = MagicMock()
+        runtime.get_provider.return_value = provider
+        subsystem = Ems.from_config(
+            {
+                "type": "ems",
+                "instruct": {"provider": "test-provider"},
+                "extract_events": EXTRACT_EVENTS_OPTS,
+            },
+            runtime,
+        )
+        assert subsystem._data_dir == runtime.get_data_dir.return_value
 
     def test_from_config_resolves_prompt_macros(self):
         runtime = MagicMock()
@@ -748,3 +783,173 @@ class TestExtractEvents:
 
         assert ems.extract_events([make_turn()], ems_meta) == []
         assert ems_meta.events == []
+
+
+def make_options(*, tasks: bool = True, events: bool = True) -> EmsOptions:
+    cfg: dict = {}
+    if tasks:
+        cfg["extract_tasks"] = {"prompt": "extract tasks", "iterations": 1}
+    if events:
+        cfg["extract_events"] = {"prompt": "extract events", "iterations": 1}
+    return EmsOptions.model_validate(cfg)
+
+
+def make_event_instruct(summary: str = "e") -> MagicMock:
+    """Instruct mock whose run() calls create_event once, like the model would."""
+
+    def run(turns, instruction, **kwargs):
+        kwargs["tools"].call_tool(
+            "create_event",
+            {
+                "type": "decision",
+                "salience": "importance=high",
+                "summary": summary,
+                "turn_ids": "t1",
+            },
+            kwargs["tool_context"],
+        )
+        return Success(InstructResult(text="ok", messages=[], tool_calls=[]))
+
+    instruct = MagicMock()
+    instruct.run.side_effect = run
+    return instruct
+
+
+class TestOptionalExtraction:
+    def test_no_sections_runs_no_instruct_but_advances_pointer(self):
+        instruct = MagicMock()
+        ems = Ems(make_options(tasks=False, events=False), instruct)
+        conv = Conversation()
+        conv.metadata.ems = EMSMetadata(task_list=[])
+        conv.episodes.append(Episode(turns=[make_turn("a", "t1")]))
+
+        entries = ems.extract_entries(conv)
+
+        assert entries == []
+        instruct.run.assert_not_called()
+        assert conv.metadata.ems.consolidation_pointer == (len(conv.episodes) - 1, 1)
+
+    def test_events_only_skips_task_phase(self):
+        seen: list[str] = []
+
+        def run(turns, instruction, **kwargs):
+            seen.append(instruction)
+            return Success(InstructResult(text="ok", messages=[], tool_calls=[]))
+
+        instruct = MagicMock()
+        instruct.run.side_effect = run
+        ems = Ems(make_options(tasks=False, events=True), instruct)
+        conv = Conversation()
+        conv.metadata.ems = EMSMetadata(task_list=[])
+        conv.episodes.append(Episode(turns=[make_turn("a", "t1")]))
+
+        ems.extract_entries(conv)
+
+        assert seen == ["extract events"]
+        # no task-updates block without a task phase (context may be None when
+        # there is no history either)
+        blocks = instruct.run.call_args.kwargs["context"] or []
+        assert all(b.title != "extracted-task-updates" for b in blocks)
+
+    def test_tasks_only_skips_event_phase(self):
+        seen: list[str] = []
+
+        def run(turns, instruction, **kwargs):
+            seen.append(instruction)
+            return Success(InstructResult(text="ok", messages=[], tool_calls=[]))
+
+        instruct = MagicMock()
+        instruct.run.side_effect = run
+        ems = Ems(make_options(tasks=True, events=False), instruct)
+        conv = Conversation()
+        conv.metadata.ems = EMSMetadata(task_list=[])
+        conv.episodes.append(Episode(turns=[make_turn("a", "t1")]))
+
+        entries = ems.extract_entries(conv)
+
+        assert seen == ["extract tasks"]
+        assert entries == []
+        assert conv.metadata.ems.events == []
+
+
+class TestInbox:
+    def make_conversation(self, persona: str | None = "C4") -> Conversation:
+        conv = Conversation()
+        conv.name = "conv1"
+        conv.persona = persona
+        conv.metadata.ems = EMSMetadata(task_list=[])
+        conv.episodes.append(Episode(turns=[make_turn("a", "t1")]))
+        return conv
+
+    def read_inbox(self, data_dir, persona_dir: str) -> list[dict]:
+        path = data_dir / "ems" / persona_dir / "inbox.jsonl"
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+    def test_consolidate_appends_events_to_persona_inbox(self, tmp_path):
+        ems = Ems(make_options(tasks=False, events=True), make_event_instruct(), data_dir=tmp_path)
+        conv = self.make_conversation(persona="C4")
+
+        ems.consolidate(conv, episode=conv.last_episode)
+
+        records = self.read_inbox(tmp_path, "C4")
+        assert len(records) == 1
+        rec = records[0]
+        assert rec["persona"] == "C4"
+        assert rec["conversation"] == "conv1"
+        assert rec["episode_id"] == conv.last_episode.episode_id
+        assert rec["event"]["type"] == "decision"
+        assert rec["event"]["summary"] == "e"
+        assert rec["event"]["salience"] == {"importance": "high"}
+
+    def test_persona_fallback_default_and_sanitized(self, tmp_path):
+        ems = Ems(make_options(tasks=False, events=True), make_event_instruct(), data_dir=tmp_path)
+        conv = self.make_conversation(persona=None)
+        ems.consolidate(conv)
+        assert len(self.read_inbox(tmp_path, "default")) == 1
+
+        assert Ems._sanitize_persona_name("my persona/2") == "my_persona_2"
+        assert Ems._sanitize_persona_name("!!!") == "___"
+
+    def test_no_inbox_without_extract_events(self, tmp_path):
+        ems = Ems(make_options(tasks=True, events=False), MagicMock(), data_dir=tmp_path)
+        conv = self.make_conversation()
+        ems.consolidate(conv)
+        assert not (tmp_path / "ems").exists()
+
+    def test_no_inbox_without_data_dir(self):
+        ems = Ems(make_options(tasks=False, events=True), make_event_instruct())
+        conv = self.make_conversation()
+        ems.consolidate(conv)  # must not raise
+
+    def test_write_failure_is_logged_not_raised(self, tmp_path, caplog):
+        # a regular file where the inbox directory should be -> mkdir/open fails
+        (tmp_path / "ems").write_text("blocker", encoding="utf-8")
+        ems = Ems(make_options(tasks=False, events=True), make_event_instruct(), data_dir=tmp_path)
+        conv = self.make_conversation()
+        with caplog.at_level("ERROR"):
+            ems.consolidate(conv)  # must not raise
+        assert any("inbox" in r.message.lower() for r in caplog.records)
+
+    def test_only_current_run_events_appended(self, tmp_path):
+        """Two consolidations append two lines (one per run) — no re-appending
+        of previously extracted events."""
+        ems = Ems(make_options(tasks=False, events=True), make_event_instruct(), data_dir=tmp_path)
+        conv = self.make_conversation()
+        ems.consolidate(conv)
+        conv.episodes.append(Episode(turns=[make_turn("b", "t2")]))
+        ems.consolidate(conv)
+
+        records = self.read_inbox(tmp_path, "C4")
+        assert len(records) == 2
+        assert records[0]["event"]["id"] != records[1]["event"]["id"]
+
+    def test_episode_archived_event_writes_inbox(self, tmp_path):
+        ems = Ems(make_options(tasks=False, events=True), make_event_instruct(), data_dir=tmp_path)
+        conv = self.make_conversation(persona="C4")
+        bus = EventBus()
+        ems.register(bus)
+        bus.emit(EpisodeArchivedEvent(conversation=conv, episode=conv.last_episode))
+
+        records = self.read_inbox(tmp_path, "C4")
+        assert len(records) == 1
+        assert records[0]["episode_id"] == conv.last_episode.episode_id
