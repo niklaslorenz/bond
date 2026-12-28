@@ -1,6 +1,7 @@
 from bond.subsystems.ems.types import (
     EpisodicEvent,
     EventListContext,
+    SalienceAspect,
     TaskListContext,
     TaskListItem,
     TaskStatus,
@@ -114,6 +115,10 @@ def update_task(
             type="string",
             description="Comma-separated aspect=tag pairs. Aspects: importance, unexpectedness, emotional, novelty, relevance. Tags: high, moderate, low, none. Example: 'importance=high, novelty=low'",
         ),
+        "salience_meta": FunctionParameter(
+            type="object",
+            description="Optional free-form metadata keyed by salience aspect. Use it to explain specific ratings, e.g. {'importance': 'Why this event matters'}. Include only the aspects you want to describe.",
+        ),
         "summary": FunctionParameter(
             type="string",
             description="One- or two-sentence summary of what happened",
@@ -131,6 +136,7 @@ def create_event(
     salience: str,
     summary: str,
     turn_ids: str,
+    salience_meta: dict[SalienceAspect, str] | None = None,
 ):
     parsed_salience = parse_salience(salience)
     if parsed_salience is None:
@@ -142,6 +148,7 @@ def create_event(
     event = EpisodicEvent(
         type=type,
         salience=parsed_salience,
+        salience_meta=salience_meta or {},
         summary=summary,
         turn_ids=parse_turn_ids(turn_ids),
     )

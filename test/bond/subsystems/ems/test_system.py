@@ -26,6 +26,7 @@ from bond.subsystems.ems.system import (
     EmsSystemMessageMetadata,
     resolve_turn_ids,
 )
+from bond.subsystems.ems.tools import create_event
 from bond.subsystems.ems.types import EMSMetadata, EpisodicEvent, TaskListItem
 
 
@@ -84,26 +85,52 @@ def make_conversation_with_task_list(
 
 class TestEpisodicEvent:
     def test_schema_and_defaults(self):
+        salience_meta = {
+            "importance": "It changes the provider used for subsequent requests.",
+            "unexpectedness": "The user had not mentioned this provider before.",
+        }
         ev = EpisodicEvent(
             type="decision",
             salience={"importance": "high", "unexpectedness": "low"},
+            salience_meta=salience_meta,
             summary="subsystems order matters",
         )
         assert ev.id  # uuid generated
         assert ev.turn_ids == []
         assert ev.created_at is not None
         assert ev.salience == {"importance": "high", "unexpectedness": "low"}
+        assert ev.salience_meta == salience_meta
 
     def test_salience_tags_are_validated(self):
         with pytest.raises(Exception):
-            EpisodicEvent(type="x", salience={"importance": "huge"}, summary="y")
+            EpisodicEvent(
+                type="x",
+                salience={"importance": "huge"},
+                salience_meta={"importance": "free-form explanation"},
+                summary="y",
+            )
 
     def test_salience_aspects_are_validated(self):
         with pytest.raises(Exception):
-            EpisodicEvent(type="x", salience={"vibes": "high"}, summary="y")
+            EpisodicEvent(
+                type="x", salience={"vibes": "high"}, salience_meta={}, summary="y"
+            )
+        with pytest.raises(Exception):
+            EpisodicEvent(
+                type="x",
+                salience={"importance": "high"},
+                salience_meta={"vibes": "invalid metadata aspect"},
+                summary="y",
+            )
         # sparse dict: not every aspect needs an entry
-        ev = EpisodicEvent(type="x", salience={"novelty": "none"}, summary="y")
+        ev = EpisodicEvent(
+            type="x",
+            salience={"novelty": "none"},
+            salience_meta={"novelty": "free-form explanation"},
+            summary="y",
+        )
         assert ev.salience == {"novelty": "none"}
+        assert ev.salience_meta == {"novelty": "free-form explanation"}
 
     def test_ems_metadata_has_events_list(self):
         meta = EMSMetadata()
@@ -111,6 +138,7 @@ class TestEpisodicEvent:
         ev = EpisodicEvent(
             type="correction",
             salience={"importance": "moderate"},
+            salience_meta={"importance": "It affects future provider choices."},
             summary="x",
             turn_ids=["t1", "t2"],
         )
@@ -731,6 +759,9 @@ class TestExtractEvents:
                 {
                     "type": "decision",
                     "salience": "importance=high, novelty=low",
+                    "salience_meta": {
+                        "importance": "It changes the provider for later requests."
+                    },
                     "summary": "User chose mistral as provider",
                     "turn_ids": "turn-a, turn-b",
                 },
@@ -747,10 +778,41 @@ class TestExtractEvents:
         event = events[0]
         assert event.type == "decision"
         assert event.salience == {"importance": "high", "novelty": "low"}
+        assert event.salience_meta == {
+            "importance": "It changes the provider for later requests."
+        }
         assert event.summary == "User chose mistral as provider"
         assert event.turn_ids == ["turn-a", "turn-b"]
         # appended to the metadata as well
         assert ems_meta.events == events
+
+    def test_create_event_schema_has_optional_salience_meta(self):
+        parameters = create_event.description.function.parameters
+
+        assert parameters.properties["salience_meta"].type == "object"
+        assert "salience_meta" not in parameters.required
+
+    def test_create_event_salience_meta_is_optional(self):
+        def run_toolbox(turns, instruction, **kwargs):
+            kwargs["tools"].call_tool(
+                "create_event",
+                {
+                    "type": "decision",
+                    "salience": "importance=high",
+                    "summary": "No explanation supplied",
+                    "turn_ids": "t1",
+                },
+                kwargs["tool_context"],
+            )
+            return Success(InstructResult(text="ok", messages=[], tool_calls=[]))
+
+        ems = Ems(make_ems_options(), self.make_instruct(side_effect=run_toolbox))
+        ems_meta = EMSMetadata(task_list=[])
+
+        events = ems.extract_events([make_turn()], ems_meta)
+
+        assert len(events) == 1
+        assert events[0].salience_meta == {}
 
     def test_create_event_rejects_invalid_salience(self):
         def run_toolbox(turns, instruction, **kwargs):
@@ -794,7 +856,9 @@ def make_options(*, tasks: bool = True, events: bool = True) -> EmsOptions:
     return EmsOptions.model_validate(cfg)
 
 
-def make_event_instruct(summary: str = "e") -> MagicMock:
+def make_event_instruct(
+    summary: str = "e", salience_meta: dict[str, str] | None = None
+) -> MagicMock:
     """Instruct mock whose run() calls create_event once, like the model would."""
 
     def run(turns, instruction, **kwargs):
@@ -803,6 +867,7 @@ def make_event_instruct(summary: str = "e") -> MagicMock:
             {
                 "type": "decision",
                 "salience": "importance=high",
+                "salience_meta": salience_meta or {},
                 "summary": summary,
                 "turn_ids": "t1",
             },
@@ -886,7 +951,12 @@ class TestInbox:
         return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
     def test_consolidate_appends_events_to_persona_inbox(self, tmp_path):
-        ems = Ems(make_options(tasks=False, events=True), make_event_instruct(), data_dir=tmp_path)
+        salience_meta = {"importance": "It affects future provider choices."}
+        ems = Ems(
+            make_options(tasks=False, events=True),
+            make_event_instruct(salience_meta=salience_meta),
+            data_dir=tmp_path,
+        )
         conv = self.make_conversation(persona="C4")
 
         ems.consolidate(conv, episode=conv.last_episode)
@@ -900,6 +970,7 @@ class TestInbox:
         assert rec["event"]["type"] == "decision"
         assert rec["event"]["summary"] == "e"
         assert rec["event"]["salience"] == {"importance": "high"}
+        assert rec["event"]["salience_meta"] == salience_meta
 
     def test_persona_fallback_default_and_sanitized(self, tmp_path):
         ems = Ems(make_options(tasks=False, events=True), make_event_instruct(), data_dir=tmp_path)
