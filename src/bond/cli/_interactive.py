@@ -3,7 +3,7 @@ import os
 import shlex
 import subprocess
 import sys
-from argparse import ArgumentParser, Namespace, _SubParsersAction
+from argparse import Namespace, _SubParsersAction
 from pathlib import Path
 from typing import Literal
 
@@ -22,6 +22,7 @@ from bond.conversation.types import (
     UserMessage,
 )
 from bond.cli.std_async_event_handler import StdAsyncEventHandler
+from bond.command_parser import CommandArgumentParser
 from bond.runtime import BondRuntime
 from bond.tools.tool import ToolCallContext
 
@@ -75,8 +76,10 @@ class _CommandHandler:
         self.save_on_exit = True
         self.quit = False
 
-        self._parser = ArgumentParser(prog=":", exit_on_error=False)
-        subparsers = self._parser.add_subparsers(title="command")
+        self._parser = CommandArgumentParser(prog=":", exit_on_error=False)
+        subparsers = self._parser.add_subparsers(
+            title="command", parser_class=CommandArgumentParser
+        )
         self._build_parser(subparsers)
 
     def _notify(self, text: str):

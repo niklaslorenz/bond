@@ -3,13 +3,14 @@ import logging
 import os
 import shlex
 import subprocess
-from argparse import ArgumentParser, Namespace, _SubParsersAction
+from argparse import Namespace, _SubParsersAction
 from pathlib import Path
 
 from returns.result import Failure
 from textual.notifications import SeverityLevel
 
 from bond.behaviours.async_turn import TYPE_CHECKING
+from bond.command_parser import CommandArgumentParser
 from bond.conversation.conversation import Conversation
 from bond.runtime import BondRuntime
 from bond.skill import (
@@ -43,8 +44,10 @@ class TuiCommandHandler:
         self._data_path = data_path
         self._save_on_quit = save_on_quit
 
-        self._parser = ArgumentParser(exit_on_error=False)
-        self._subparsers = self._parser.add_subparsers(title="command")
+        self._parser = CommandArgumentParser(exit_on_error=False)
+        self._subparsers = self._parser.add_subparsers(
+            title="command", parser_class=CommandArgumentParser
+        )
         self._build_parser(self._subparsers)
 
     async def __call__(self, cmd: str) -> bool:
@@ -390,6 +393,10 @@ class TuiCommandHandler:
                 else:
                     args = self._parser.parse_args(shlex.split(cmd))
                     return await args.callback(args)
+            except SystemExit:
+                # argparse still uses SystemExit for help. Never let it terminate
+                # the Textual app; parsing errors themselves raise ValueError above.
+                pass
             except Exception as e:
                 logger.error(f"error while executing command '{cmd}' ({type(e)}): {e}")
                 self._notify(
