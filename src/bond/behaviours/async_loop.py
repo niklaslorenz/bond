@@ -87,8 +87,8 @@ class AsyncAgentLoop:
         self._loop_status: Observable[LoopStatus] = Observable("Stopped")
 
         # Event bus for subsystem-to-subsystem interaction. Cleared in
-        # _reconcile_state() whenever the persona changes, so stale subsystems
-        # of the old persona never receive events of the new one.
+        # _reconcile_state() whenever the persona changes or is reloaded, so
+        # stale subsystems never receive events intended for the new instance.
         self._event_bus = EventBus()
 
         # Derived state, (re)built by _reconcile_state() from self._conversation
@@ -119,7 +119,7 @@ class AsyncAgentLoop:
     def event_bus(self) -> EventBus:
         """The loop's event bus, shared with the current persona's
         subsystems (via ``Subsystem.register``). Cleared on persona
-        change."""
+        change or reload."""
         return self._event_bus
 
     async def set_persona(self, persona_id: str):
@@ -363,9 +363,10 @@ class AsyncAgentLoop:
 
         Called in ``__init__``, at the top of every ``_run()`` iteration
         (strictly between turns) and by ``set_persona``/``set_conversation``
-        while paused. Rebuilds the persona/toolbox/turn only when the derived
-        persona id changed, and reconciles skill toolsets against the
-        conversation's effective active skills (see
+        while paused. Rebuilds the persona/toolbox/turn when the derived
+        persona id changed or a reload was requested. Reloads clear runtime
+        caches and reconstruct active skill toolsets, then reconcile skills
+        against the conversation's effective active skills (see
         ``effective_active_skills``: an explicit conversation list wins,
         ``None`` inherits the persona's defaults). The only conversation
         field this writes is ``persona`` (write-back of the default, so a
@@ -373,22 +374,40 @@ class AsyncAgentLoop:
         is never seeded or mutated here.
         """
 
+        reload_requested = self._tool_call_context.request_reload
+        if reload_requested:
+            self._tool_call_context.request_reload = False
+            self._runtime.clear_caches()
+
         conversation = self._conversation
         if conversation.persona is None:
             conversation.persona = self._default_persona_id
         persona_id = conversation.persona
 
-        if persona_id != self._persona_id:
+        if reload_requested or persona_id != self._persona_id:
             persona_config = self._runtime.get_persona(persona_id)
             if isinstance(persona_config, Failure):
                 self._event_queue.put_nowait(
                     AsyncTurnErrorEvent(persona_config.failure())
                 )
+                if reload_requested:
+                    logger.error(
+                        f"Could not reload persona '{persona_id}'; keeping the current persona"
+                    )
+                    return
                 raise RuntimeError(
                     f"Invalid persona config: {persona_config.failure()}"
                 )
-            persona = persona_config.unwrap().instantiate()
-            persona_toolbox = persona.build_toolbox()
+            try:
+                persona = persona_config.unwrap().instantiate()
+                persona_toolbox = persona.build_toolbox()
+            except Exception as e:
+                if not reload_requested:
+                    raise
+                message = f"Could not reload persona '{persona_id}': {e}"
+                logger.error(message)
+                self._event_queue.put_nowait(AsyncTurnErrorEvent(message))
+                return
 
             if self._agent_turn is not None:
                 self._agent_turn.turn_status.unsubscribe(self._on_turn_status_update)
@@ -424,6 +443,13 @@ class AsyncAgentLoop:
         self._tool_call_context.conversation = self._conversation
         self._tool_call_context.cwd = Path(os.getcwd())
 
+        if reload_requested:
+            # Names alone cannot detect changed skill contents or tools. Drop
+            # all active skill toolsets so they are loaded from the cleared
+            # runtime caches again, even when the effective skill set is unchanged.
+            self._skill_toolbox.release()
+            self._skill_toolbox = Toolbox([])
+            self._loaded_skill_toolsets.clear()
         self._reconcile_skill_toolsets()
 
     async def _handle_tool_calls(

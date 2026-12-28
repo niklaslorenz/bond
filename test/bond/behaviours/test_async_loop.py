@@ -15,6 +15,7 @@ import pytest
 from returns.result import Failure, Success
 
 from bond.behaviours.async_loop import _CANCELLED_TOOL_RETURN, AsyncAgentLoop
+from bond.behaviours.async_turn import AsyncAgentTurn
 from bond.capabilities.generation import GenerationTriggers
 from bond.conversation.types import (
     LOST_TOOL_RESULT_TEXT,
@@ -22,6 +23,7 @@ from bond.conversation.types import (
     ToolMessage,
 )
 from bond.behaviours.async_turn_event import (
+    AsyncTurnErrorEvent,
     AsyncTurnToolCallEvent,
     AsyncTurnToolReturnEvent,
 )
@@ -42,6 +44,7 @@ from bond.conversation.types import (
 from bond.persona import Persona
 from bond.skill import Skill
 from bond.tools import tool
+from bond.tools.self_tools import self_reload
 from bond.tools.tool import ToolCallContext
 from bond.tools.toolbox import PythonToolset, Toolbox
 
@@ -184,6 +187,73 @@ class TestReconcileInit:
         assert loop._agent_turn is turn  # no rebuild
         assert loop._persona_toolbox is toolbox
         assert not p.memory.release.called
+
+
+class TestPersonaReload:
+    def test_reload_rebuilds_same_persona_and_preserves_conversation(self, make_loop):
+        p1 = make_persona("default")
+        p2 = make_persona("default")
+        personas = {"default": p1}
+        runtime = make_runtime(personas)
+        conversation = Conversation()
+        loop, context, _ = make_loop(runtime, conversation)
+        old_toolbox = loop._persona_toolbox
+        old_turn = loop._agent_turn
+        personas["default"] = p2
+
+        context.request_reload = True
+        loop._reconcile_state()
+
+        runtime.clear_caches.assert_called_once_with()
+        assert loop.persona is p2
+        assert loop.conversation is conversation
+        assert conversation.persona == "default"
+        assert loop._persona_toolbox is not old_toolbox
+        assert loop._agent_turn is not old_turn
+        assert context.persona is p2
+        assert p1.memory.release.called
+        assert context.request_reload is False
+
+    def test_reload_reloads_unchanged_active_skill_toolsets(self, make_loop):
+        p1 = make_persona(
+            "default", available_skills=["s1"], active_skills=["s1"]
+        )
+        p2 = make_persona(
+            "default", available_skills=["s1"], active_skills=["s1"]
+        )
+        personas = {"default": p1}
+        skills = {"s1": make_skill("s1", "old_tool")}
+        runtime = make_runtime(personas, skills)
+        loop, context, _ = make_loop(runtime, Conversation())
+        assert loop._skill_toolbox.has_tool("old_tool")
+        personas["default"] = p2
+        skills["s1"] = make_skill("s1", "new_tool")
+
+        context.request_reload = True
+        loop._reconcile_state()
+
+        assert not loop._skill_toolbox.has_tool("old_tool")
+        assert loop._skill_toolbox.has_tool("new_tool")
+        assert set(loop._loaded_skill_toolsets) == {"s1"}
+
+    def test_failed_reload_keeps_current_persona_and_emits_error(self, make_loop):
+        p1 = make_persona("default")
+        runtime = make_runtime({"default": p1})
+        loop, context, event_queue = make_loop(runtime, Conversation())
+        old_turn = loop._agent_turn
+        runtime.get_persona = MagicMock(return_value=Failure("broken config"))
+
+        context.request_reload = True
+        loop._reconcile_state()
+
+        assert loop.persona is p1
+        assert loop._agent_turn is old_turn
+        assert context.persona is p1
+        assert not p1.memory.release.called
+        assert context.request_reload is False
+        event = event_queue.get_nowait()
+        assert isinstance(event, AsyncTurnErrorEvent)
+        assert "broken config" in event.reason
 
 
 class TestSkillToolsetReconciliation:
@@ -820,6 +890,131 @@ class TestCancelToolCalls:
             assert not loop.is_running
 
         run(scenario())
+
+
+class TestSelfReloadIntegration:
+    def test_tool_reloads_persona_before_following_generation(self, monkeypatch):
+        def make_reloadable_persona(*, with_new_tool: bool):
+            persona_runtime = MagicMock()
+
+            def build_toolbox(names):
+                toolsets = []
+                for name in names:
+                    if name == "self":
+                        toolsets.append(PythonToolset("self", [self_reload]))
+                    elif name == "marker":
+                        toolsets.append(PythonToolset("marker", [make_tool("new_tool")]))
+                return Toolbox(toolsets)
+
+            persona_runtime.build_toolbox = build_toolbox
+            config = MagicMock()
+            config.available_skills = []
+            config.active_skills = []
+            return Persona(
+                name="default",
+                config=config,
+                generation=MagicMock(),
+                tts=None,
+                memory=MagicMock(),
+                toolsets=["self", *(["marker"] if with_new_tool else [])],
+                runtime=persona_runtime,
+            )
+
+        p1 = make_reloadable_persona(with_new_tool=False)
+        p2 = make_reloadable_persona(with_new_tool=True)
+        personas = {"default": p1}
+        runtime = make_runtime(personas)
+        conversation = Conversation()
+        context = ToolCallContext(None, None, None, False, None, None)
+        event_queue: asyncio.Queue = asyncio.Queue()
+
+        generations = []
+        tool_call = ToolCall(
+            id="reload-1", function=FunctionCall(name="self_reload", arguments={})
+        )
+        responses = iter([[tool_call], None])
+
+        async def fake_run(turn_self, conv, signal, tools):
+            generations.append(
+                {
+                    "persona": turn_self._persona,
+                    "tools": {tool.function.name for tool in tools},
+                    "signal": signal,
+                    "conversation": conv,
+                }
+            )
+            tool_calls = next(responses)
+            assistant = AssistantConversationMessage(
+                message=AssistantMessage(
+                    content=[TextChunk(text="response")], tool_calls=tool_calls
+                ),
+                name="default",
+            )
+            turn = Turn(
+                tool_messages=signal.tool_messages,
+                user_message=signal.user_message,
+                assistant_response=assistant,
+                usage=UsageInfo(completion_tokens=1, prompt_tokens=1, total_tokens=2),
+            )
+            conv.add_turn(turn)
+            return Success(turn)
+
+        monkeypatch.setattr(AsyncAgentTurn, "run", fake_run)
+
+        async def scenario():
+            loop = AsyncAgentLoop(
+                runtime,
+                conversation,
+                context,
+                event_queue,
+                asyncio.get_event_loop(),
+                "default",
+                stream=False,
+                allow_shell_executions=False,
+                save_after_turn=False,
+                stop_on_failure=False,
+            )
+            # The next config load represents the edited on-disk persona. The
+            # initial generation must still use the already-instantiated p1.
+            personas["default"] = p2
+            await loop.start()
+            try:
+                loop.prompt(
+                    UserConversationMessage(
+                        message=UserMessage.create("reload"), name="User"
+                    )
+                )
+
+                async def wait_for_generations():
+                    while len(generations) < 2:
+                        await asyncio.sleep(0.01)
+
+                await asyncio.wait_for(wait_for_generations(), timeout=5)
+            finally:
+                await loop.stop()
+            return loop
+
+        loop = run(scenario())
+
+        assert len(generations) == 2
+        first, second = generations
+        assert first["persona"] is p1
+        assert first["tools"] == {"self_reload"}
+        assert second["persona"] is p2
+        assert second["tools"] == {"self_reload", "new_tool"}
+        assert second["conversation"] is conversation
+        assert loop.conversation is conversation
+        assert context.persona is p2
+        assert context.request_reload is False
+        runtime.clear_caches.assert_called_once_with()
+        assert p1.memory.release.called
+
+        tool_messages = second["signal"].tool_messages
+        assert tool_messages is not None and len(tool_messages) == 1
+        assert tool_messages[0].message.name == "self_reload"
+        assert "Reload requested for persona." in (
+            tool_messages[0].message.content[0].text
+        )
 
 
 class TestHealLostToolResults:

@@ -522,7 +522,7 @@ class TestInitializeStatic:
         names = runtime.list_toolsets()
         for expected in (
             "web", "file", "pdf", "shell", "local", "write", "test", "memory",
-            "skills",
+            "skills", "self",
         ):
             assert expected in names
         assert runtime.provider_type_registry.get("mistral") is not None
@@ -538,7 +538,7 @@ class TestInitializeStatic:
     def test_default_toolsets_have_expected_names(self):
         assert {t.name for t in _default_toolsets} == {
             "web", "file", "pdf", "shell", "local", "write", "test", "memory",
-            "notes", "skills",
+            "notes", "skills", "self",
         }
 
     def test_disable_local_config_is_stored(self, runtime: BondRuntime, tmp_path: Path, monkeypatch):
@@ -747,6 +747,43 @@ class TestBondRuntimeAccessors:
         fail = runtime.get_skill("missing")
         assert isinstance(fail, Failure)
         assert runtime._loaded_skills.get("missing") is None
+
+    def test_clear_caches_forces_config_to_be_loaded_again(self, runtime: BondRuntime):
+        env = _make_static_env(
+            providers={"p": _FakeProvider()},
+            personas={"p": PersonaConfig(name="p", generation={})},
+            prompts={"pr": "text"},
+            skills={"sk": MagicMock()},
+        )
+        env.load_provider = MagicMock(wraps=env.load_provider)  # type: ignore[method-assign]
+        env.load_persona = MagicMock(wraps=env.load_persona)  # type: ignore[method-assign]
+        env.load_prompt = MagicMock(wraps=env.load_prompt)  # type: ignore[method-assign]
+        env.load_skill = MagicMock(wraps=env.load_skill)  # type: ignore[method-assign]
+        runtime._environment = env
+
+        runtime.get_provider("p")
+        runtime.get_persona("p")
+        runtime.get_prompt("pr")
+        runtime.get_skill("sk")
+        runtime._local_skill_cache[Path("/tmp/local-skill")] = MagicMock()
+
+        runtime.clear_caches()
+
+        assert runtime._loaded_providers.get_names() == []
+        assert runtime._loaded_personas.get_names() == []
+        assert runtime._loaded_prompts.get_names() == []
+        assert runtime._loaded_skills.get_names() == []
+        assert runtime._local_skill_cache == {}
+
+        runtime.get_provider("p")
+        runtime.get_persona("p")
+        runtime.get_prompt("pr")
+        runtime.get_skill("sk")
+
+        assert env.load_provider.call_count == 2
+        assert env.load_persona.call_count == 2
+        assert env.load_prompt.call_count == 2
+        assert env.load_skill.call_count == 2
 
     def test_load_vector_store_unknown_type(self, runtime: BondRuntime):
         runtime._environment = _make_static_env()

@@ -47,6 +47,20 @@ class TestCliLsaveLload:
         assert (local_path / "my-conv_metadata.json").is_file()
         assert (local_path / "my-conv_episodes.json").is_file()
 
+    def test_lsave_with_extra_argument_reports_error_without_saving(
+        self, tmp_path: Path, capsys
+    ):
+        local_path = tmp_path / ".bond" / "conversations"
+        local_path.mkdir(parents=True)
+        handler, _, loop = _cli_handler(tmp_path, local_path)
+        conv = loop.conversation
+
+        asyncio.run(handler.handle("lsave one two"))
+
+        assert "unrecognized arguments: two" in capsys.readouterr().out
+        assert conv.name is None
+        assert list(local_path.iterdir()) == []
+
     def test_lload_without_bond_dir_fails(self, tmp_path: Path, capsys):
         handler, _, _ = _cli_handler(tmp_path, None)
         asyncio.run(handler.cmd_lload(Namespace(name="x")))
@@ -78,10 +92,16 @@ class _FakePause:
         return False
 
 
+class _FakeActionLock(_FakePause):
+    def locked(self):
+        return False
+
+
 class _FakeApp:
     def __init__(self, conv: Conversation):
         self.current_conversation = conv
         self.is_idle = True
+        self.action_lock = _FakeActionLock()
         self.agent_loop = MagicMock()
         self.agent_loop.pause = lambda: _FakePause()
         self.agent_loop.set_conversation = AsyncMock()
@@ -130,6 +150,29 @@ class TestTuiLsaveLload:
         assert conv.name == "my-conv"
         assert (local_path / "my-conv_metadata.json").is_file()
         assert (local_path / "my-conv_episodes.json").is_file()
+
+    def test_lsave_with_extra_argument_notifies_without_exiting_or_saving(
+        self, tmp_path: Path, app
+    ):
+        local_path = tmp_path / ".bond" / "conversations"
+        local_path.mkdir(parents=True)
+        handler = self._handler(app, tmp_path, local_path)
+        conv = app.current_conversation
+
+        handled = asyncio.run(handler.handle("lsave one two"))
+
+        assert handled is True
+        assert "unrecognized arguments: two" in app.notifications[-1]
+        assert conv.name is None
+        assert list(local_path.iterdir()) == []
+
+    def test_help_does_not_exit_tui(self, tmp_path: Path, app, capsys):
+        handler = self._handler(app, tmp_path, None)
+
+        handled = asyncio.run(handler.handle("lsave --help"))
+
+        assert handled is True
+        assert "usage:" in capsys.readouterr().out
 
     def test_lload_without_bond_dir_fails(self, tmp_path: Path, app):
         handler = self._handler(app, tmp_path, None)

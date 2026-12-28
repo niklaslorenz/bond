@@ -52,6 +52,7 @@ from bond.tools.notes import (
     set_note,
 )
 from bond.tools.pdf_tools import pdf_info, read_pdf_text
+from bond.tools.self_tools import self_reload
 from bond.tools.shell_tools import run_shell_commands
 from bond.tools.skill_tools import load_skill, unload_skill
 from bond.tools.stream_tools import write_to_output
@@ -91,6 +92,7 @@ _default_toolsets: list[Toolset] = [
         [get_note, set_note, append_note, remove_note, rename_note, search_notes, list_notes],
     ),
     PythonToolset("skills", [load_skill, unload_skill]),
+    PythonToolset("self", [self_reload]),
 ]
 
 _default_provider_types: dict[str, Type[Provider]] = {
@@ -290,6 +292,19 @@ class BondRuntime:
 
     def build_toolbox(self, toolset_names: list[str]) -> Toolbox[ToolCallContext]:
         return Toolbox([self.get_toolset(name) for name in toolset_names])
+
+    def clear_caches(self) -> None:
+        """Clear configuration objects cached from the runtime environment.
+
+        Toolset/type registries and enabled plugins are left intact. Existing
+        persona and toolbox instances are not mutated; their owners must rebuild
+        them to pick up newly loaded configuration.
+        """
+        self._loaded_providers.clear()
+        self._loaded_personas.clear()
+        self._loaded_prompts.clear()
+        self._loaded_skills.clear()
+        self._local_skill_cache.clear()
 
     def get_persona(self, persona_name: str) -> Result[PersonaConfig, str]:
         """Get a persona by name, loading it if necessary."""

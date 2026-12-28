@@ -21,6 +21,8 @@ and cannot do. For every persona, you can define:
 - Managed directories (`managed_directories`): always-accessible folders addressed
   via `bond://<name>/<path>` URIs, optionally read-only — see
   [Managed Directories](./docs/personas/managed-directories.md)
+- Configuration-only persona reloads through the opt-in `self` toolset — see
+  [Reloading a persona](./docs/personas/self-reload.md)
 
 ## Providers
 

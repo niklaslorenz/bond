@@ -76,6 +76,7 @@ class ToolCallContext:
         self.confirmation_prompt = confirmation_prompt
         self.conversation = conversation
         self.request_cancel = asyncio.Event()
+        self.request_reload = False
 
     @property
     def persona(self) -> "Persona | None":
