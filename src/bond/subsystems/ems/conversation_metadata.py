@@ -42,18 +42,27 @@ TaskStatus = Literal["open", "started", "finished", "aborted"]
 SalienceTag = Literal["high", "moderate", "low", "none"]
 
 SalienceAspect = Literal[
-    "importance",  # how much this matters for goals / future decisions
-    "unexpectedness",  # how surprising / out-of-pattern this was
-    "emotional",  # emotional charge involved
-    "novelty",  # how new / not-seen-before this is
-    "relevance",  # relevance to the current task / context
+    "importance",
+    "unexpectedness",
+    "emotional",
+    "novelty",
+    "relevance",
 ]
+
+SALIENCE_DESCRIPTIONS: dict[SalienceAspect, str] = {
+    "importance": "expected long-term value: how likely this is to matter for future goals and decisions, beyond the current task. Judged at extraction time.",
+    "unexpectedness": "how surprising / out-of-pattern this was compared to what the agent expected in this run",
+    "emotional": "emotional charge involved",
+    "novelty": "how new / not-seen-before this is",
+    "relevance": "retrospective usefulness: how much this event contributed to the outcome of its task. Filled in after the task ended; absent until then.",
+}
 
 
 class EpisodicEvent(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid4()))
     type: str
     salience: dict[SalienceAspect, SalienceTag]
+    salience_meta: dict[SalienceAspect, str]
     summary: str
     turn_ids: list[str] = Field(default_factory=list)
     created_at: UtcDateTime = Field(default_factory=datetime.datetime.now)
