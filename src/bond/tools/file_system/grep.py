@@ -26,6 +26,10 @@ _FILE_BATCH_SIZE = 200
 # Default per-call timeout for the grep/rg subprocess (0 = no limit).
 _DEFAULT_TIMEOUT_S = 60
 
+# Keep tool results bounded so a broad search cannot flood the model context.
+_MAX_OUTPUT_LINES = 200
+_MAX_OUTPUT_CHARS = 20_000
+
 # How often the runner polls the subprocess while waiting, so a cancellation
 # request (context.request_cancel) is noticed quickly.
 _POLL_INTERVAL_S = 0.25
@@ -163,6 +167,24 @@ def _format_partial(partial: str) -> str:
     return f"Partial output before it was stopped:{note}\n{body}" if body else ""
 
 
+def _format_results(results: list[str]) -> str:
+    """Join batch output and enforce the model-context output budget."""
+    output = "\n".join(results)
+    lines = output.split("\n")
+    if len(lines) <= _MAX_OUTPUT_LINES and len(output) <= _MAX_OUTPUT_CHARS:
+        return output
+
+    notice = (
+        f"... Output truncated (limit: {_MAX_OUTPUT_LINES} lines, "
+        f"{_MAX_OUTPUT_CHARS} characters). Narrow the path/pattern or reduce "
+        "context_lines."
+    )
+    limited = "\n".join(lines[:_MAX_OUTPUT_LINES])
+    budget = max(0, _MAX_OUTPUT_CHARS - len(notice) - 1)
+    limited = limited[:budget]
+    return f"{limited}\n{notice}" if limited else notice
+
+
 def _run_grep_process(
     cmd: list[str],
     cwd: Path | None,
@@ -259,6 +281,8 @@ def _collect_files(root: AuthorizedPath, cancel: asyncio.Event) -> list[Path]:
     Requires grep or ripgrep (rg) to be installed on the system.
     Supports literal string matching and regular expressions.
     Searches recursively through directories by default.
+    Output paths are relative to the search root. Results are capped at
+    200 lines and 20,000 characters; narrow the search if truncated.
     """,
     parameters={
         "pattern": tool.FunctionParameter(
@@ -346,8 +370,10 @@ def grep(
     search_dir = False
     paths_to_search: list[Path] = []
     if authorized.is_file():
+        search_root = search_path.parent
         paths_to_search.append(search_path)
     elif authorized.is_dir():
+        search_root = search_path
         if recursive and native_dir_search:
             search_dir = True
             paths_to_search.append(search_path)
@@ -374,6 +400,13 @@ def grep(
 
     if not paths_to_search:
         return "No files found to search."
+
+    # Run from the search root so grep/rg emit short relative paths instead of
+    # repeating a long absolute path on every match and context line.
+    if search_dir:
+        paths_to_search = [Path(".")]
+    else:
+        paths_to_search = [path.relative_to(search_root) for path in paths_to_search]
 
     # Build and execute commands, batching explicit file lists to stay below
     # ARG_MAX on large trees.
@@ -402,7 +435,7 @@ def grep(
         try:
             returncode, stdout, stderr, error = _run_grep_process(
                 cmd,
-                context.cwd,
+                search_root,
                 cancel,
                 timeout,
             )
@@ -425,8 +458,4 @@ def grep(
     if not results:
         return "No matches found."
 
-    if len(results) > 100:
-        results.append(f"Found {len(results)} results. Output has been truncated")
-        results = results[:100]
-
-    return "\n".join(results)
+    return _format_results(results)

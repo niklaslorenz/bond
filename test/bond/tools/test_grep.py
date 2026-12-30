@@ -123,6 +123,55 @@ class TestGrepTool:
         result = grep(ctx, pattern="zzz-not-there", path=str(tmp_path))
         assert result == "No matches found."
 
+    def test_output_paths_are_relative_to_search_root(self, tmp_path):
+        root = tmp_path / "project"
+        src = root / "src"
+        src.mkdir(parents=True)
+        (src / "a.txt").write_text("before\nhello world\nafter\n")
+        ctx = make_context(tmp_path)
+
+        result = grep(ctx, pattern="hello", path=str(root), context_lines=1)
+
+        assert str(root) not in result
+        assert "src/a.txt" in result
+        assert "before" in result
+        assert "hello world" in result
+        assert "after" in result
+
+    def test_single_file_output_uses_file_name(self, tmp_path):
+        path = tmp_path / "a.txt"
+        path.write_text("hello world\n")
+        ctx = make_context(tmp_path)
+
+        result = grep(ctx, pattern="hello", path=str(path))
+
+        assert result == "a.txt:1:hello world"
+
+    def test_output_is_capped_by_line_count(self, tmp_path):
+        line_count = grep_module._MAX_OUTPUT_LINES + 20
+        (tmp_path / "a.txt").write_text(
+            "".join(f"match {i}\n" for i in range(line_count))
+        )
+        ctx = make_context(tmp_path)
+
+        result = grep(ctx, pattern="match", path=str(tmp_path))
+
+        lines = result.splitlines()
+        assert len(lines) == grep_module._MAX_OUTPUT_LINES + 1
+        assert lines[-1].startswith("... Output truncated")
+        assert f"match {line_count - 1}" not in result
+
+    def test_output_is_capped_by_character_count(self, tmp_path):
+        (tmp_path / "a.txt").write_text(
+            "match " + "x" * (grep_module._MAX_OUTPUT_CHARS + 100)
+        )
+        ctx = make_context(tmp_path)
+
+        result = grep(ctx, pattern="match", path=str(tmp_path))
+
+        assert len(result) <= grep_module._MAX_OUTPUT_CHARS
+        assert "Output truncated" in result
+
     def test_timeout_parameter_kills_slow_search(self, tmp_path, monkeypatch):
         (tmp_path / "a.txt").write_text("hello\n")
         ctx = make_context(tmp_path)
