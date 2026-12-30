@@ -20,7 +20,11 @@ from bond.conversation.types import (
 )
 from bond.events import EventBus, TurnCompletedEvent
 from bond.subsystems.base import Subsystem
-from bond.subsystems.summarization.system import Summarization, SummarizationOptions
+from bond.subsystems.summarization.system import (
+    SUMMARY_CREATION_FAILED_TEXT,
+    Summarization,
+    SummarizationOptions,
+)
 
 
 def make_turn(tokens: int = 100, text: str = "hi") -> Turn:
@@ -186,22 +190,28 @@ class TestSummarizeEpisode:
         assert instruct.calls == []
         assert len(conv.episodes) == 1
 
-    def test_instruct_failure_propagates(self):
+    def test_instruct_failure_propagates_after_archiving_with_fallback(self):
         instruct = MockInstruct([Failure("endpoint down")])
         conv = make_conversation(3, tokens=999)
         result = make_subsystem(instruct).summarize_episode(conv, force=True)
         assert isinstance(result, Failure)
         assert "endpoint down" in result.failure()
-        assert len(conv.episodes) == 1  # nothing archived
+        assert len(conv.episodes) == 2
+        archived, active = conv.episodes
+        assert len(archived.turns) == 2
+        assert len(active.turns) == 1
+        assert active.prefix_summary == SUMMARY_CREATION_FAILED_TEXT
 
-    def test_empty_summary_text_is_failure(self):
+    def test_empty_summary_text_archives_with_fallback(self):
         instruct = MockInstruct(
             [Success(InstructResult(text="", messages=[], tool_calls=[]))]
         )
         conv = make_conversation(3, tokens=999)
         result = make_subsystem(instruct).summarize_episode(conv, force=True)
         assert isinstance(result, Failure)
-        assert len(conv.episodes) == 1
+        assert result.failure() == "Summarization returned empty text"
+        assert len(conv.episodes) == 2
+        assert conv.last_episode.prefix_summary == SUMMARY_CREATION_FAILED_TEXT
 
     def test_rolling_context_uses_prefix_summary(self):
         instruct = MockInstruct()
@@ -247,3 +257,4 @@ class TestTurnCompletedEvent:
         conv = make_conversation(3, tokens=999)
         sub = make_subsystem(instruct)
         self._fire(sub, conv)  # handler failure is logged, not raised
+        assert conv.last_episode.prefix_summary == SUMMARY_CREATION_FAILED_TEXT

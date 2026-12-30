@@ -25,6 +25,12 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+SUMMARY_CREATION_FAILED_TEXT = (
+    "Summary creation failed; earlier conversation turns were archived without a "
+    "generated summary."
+)
+"""Fallback prefix summary used when summary generation fails."""
+
 
 class SummarizationOptions(BaseModel):
     token_threshold: int
@@ -107,7 +113,9 @@ class Summarization(Subsystem):
         """Summarize and archive old turns of the active episode.
 
         Returns ``Success(n)`` with the number of archived turns (0 when the
-        thresholds were not met), or ``Failure`` with an explanation.
+        thresholds were not met), or ``Failure`` with an explanation. If summary
+        generation fails or returns empty text, the turns are still archived with
+        a fallback summary before the ``Failure`` is returned.
         """
         last_turn = conversation.last_episode.last_turn
         if last_turn is None or (
@@ -143,10 +151,14 @@ class Summarization(Subsystem):
             ),
         )
         if isinstance(result, Failure):
-            return result
-        summary = result.unwrap().text
-        if summary == "":
-            return Failure("Summarization returned empty text")
+            summary = SUMMARY_CREATION_FAILED_TEXT
+        else:
+            summary = result.unwrap().text
+            if summary == "":
+                result = Failure("Summarization returned empty text")
+                summary = SUMMARY_CREATION_FAILED_TEXT
 
         conversation.archive_turns(n_summarized_turns, "", summary)
+        if isinstance(result, Failure):
+            return result
         return Success(n_summarized_turns)
