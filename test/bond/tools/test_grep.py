@@ -147,6 +147,72 @@ class TestGrepTool:
 
         assert result == "a.txt:1:hello world"
 
+    def test_recursive_search_skips_bond_but_explicit_search_allows_it(
+        self, tmp_path
+    ):
+        conversations = tmp_path / ".bond" / "conversations"
+        conversations.mkdir(parents=True)
+        (conversations / "saved.json").write_text("repeated pattern\n")
+        (tmp_path / "source.txt").write_text("repeated pattern\n")
+        ctx = make_context(tmp_path)
+
+        recursive_result = grep(ctx, pattern="repeated pattern", path=".")
+        explicit_result = grep(
+            ctx, pattern="repeated pattern", path=".bond/conversations"
+        )
+
+        assert "source.txt" in recursive_result
+        assert ".bond" not in recursive_result
+        assert "saved.json" in explicit_result
+
+    def test_recursive_search_skips_nested_bond(self, tmp_path):
+        nested = tmp_path / "project" / ".bond" / "conversations"
+        nested.mkdir(parents=True)
+        (nested / "saved.json").write_text("repeated pattern\n")
+        (tmp_path / "project" / "source.txt").write_text("repeated pattern\n")
+        ctx = make_context(tmp_path)
+
+        result = grep(ctx, pattern="repeated pattern", path="project")
+
+        assert "source.txt" in result
+        assert ".bond" not in result
+
+    def test_file_collector_skips_bond(self, tmp_path, monkeypatch):
+        bond_dir = tmp_path / ".bond" / "conversations"
+        bond_dir.mkdir(parents=True)
+        (bond_dir / "saved.json").write_text("repeated pattern\n")
+        (tmp_path / "source.txt").write_text("repeated pattern\n")
+        ctx = make_context(tmp_path)
+        monkeypatch.setattr(
+            grep_module.shutil,
+            "which",
+            lambda name: "/usr/bin/grep" if name == "grep" else None,
+        )
+        monkeypatch.setattr(grep_module.platform, "system", lambda: "Darwin")
+
+        result = grep(ctx, pattern="repeated pattern", path=".")
+
+        assert "source.txt" in result
+        assert ".bond" not in result
+
+    def test_file_collector_allows_explicit_bond_search(self, tmp_path, monkeypatch):
+        conversations = tmp_path / ".bond" / "conversations"
+        conversations.mkdir(parents=True)
+        (conversations / "saved.json").write_text("repeated pattern\n")
+        ctx = make_context(tmp_path)
+        monkeypatch.setattr(
+            grep_module.shutil,
+            "which",
+            lambda name: "/usr/bin/grep" if name == "grep" else None,
+        )
+        monkeypatch.setattr(grep_module.platform, "system", lambda: "Darwin")
+
+        result = grep(
+            ctx, pattern="repeated pattern", path=".bond/conversations"
+        )
+
+        assert "saved.json" in result
+
     def test_output_is_capped_by_line_count(self, tmp_path):
         line_count = grep_module._MAX_OUTPUT_LINES + 20
         (tmp_path / "a.txt").write_text(

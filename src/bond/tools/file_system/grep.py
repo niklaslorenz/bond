@@ -35,14 +35,17 @@ _MAX_OUTPUT_CHARS = 20_000
 _POLL_INTERVAL_S = 0.25
 
 
-def _hard_denied_globs() -> list[str]:
-    """rg exclusion globs pruning hard-denied directories (``.ssh`` etc.).
+_RECURSIVE_EXCLUDED_DIR_NAMES = HARD_DENIED_DIR_NAMES | {".bond"}
 
-    ``-g '!.ssh'`` matches the directory name at any depth, so rg never
-    descends into it — even under a recursive grant on an ancestor like the
-    home directory.
+
+def _recursive_exclusion_globs() -> list[str]:
+    """Return rg globs that prune internal and hard-denied directories.
+
+    ``.bond`` contains local conversation history and notes, which would
+    otherwise repeatedly match searches for patterns from earlier turns.
+    Explicit searches rooted inside ``.bond`` remain allowed.
     """
-    return [f"!{name}" for name in sorted(HARD_DENIED_DIR_NAMES)]
+    return [f"!{name}" for name in sorted(_RECURSIVE_EXCLUDED_DIR_NAMES)]
 
 
 def _build_grep_command(
@@ -67,9 +70,8 @@ def _build_grep_command(
     if use_ripgrep:
         cmd.append("rg")
         if search_dir:
-            # ripgrep is recursive by default; exclusion globs prune the
-            # hard-denied secrets directories.
-            for glob in _hard_denied_globs():
+            # Ripgrep is recursive by default; prune internal and secret dirs.
+            for glob in _recursive_exclusion_globs():
                 cmd.extend(["-g", glob])
         else:
             cmd.append("--max-depth=0")  # explicit files only
@@ -86,11 +88,11 @@ def _build_grep_command(
     else:
         cmd.append("grep")
         # -r is needed to accept directory arguments; with explicit file lists
-        # it is harmless. Hard-denied dirs are excluded either via
+        # it is harmless. Internal and hard-denied dirs are excluded either via
         # --exclude-dir (GNU) or by enumerating files ourselves (BSD).
         cmd.append("-r")
         if search_dir:
-            for name in sorted(HARD_DENIED_DIR_NAMES):
+            for name in sorted(_RECURSIVE_EXCLUDED_DIR_NAMES):
                 cmd.append(f"--exclude-dir={name}")
         if use_regex:
             # Use Perl-compatible regex if available, otherwise extended
@@ -242,8 +244,9 @@ def _run_grep_process(
 def _collect_files(root: AuthorizedPath, cancel: asyncio.Event) -> list[Path]:
     """Recursively collect searchable files under ``root``.
 
-    Hard-denied directories (``.ssh`` etc.) are skipped entirely; symlinks
-    are not followed (matches the behavior of ``grep -r``). Polls ``cancel``
+    ``.bond`` and hard-denied directories (``.ssh`` etc.) are skipped when
+    encountered below the search root; symlinks are not followed (matching
+    ``grep -r``). Polls ``cancel``
     so a walk over a huge/slow tree (e.g. a NAS mount) stops early on user
     cancellation.
     """
@@ -259,6 +262,10 @@ def _collect_files(root: AuthorizedPath, cancel: asyncio.Event) -> list[Path]:
             if path_is_in_hard_denied_dir(child.path):
                 continue
             if child.is_symlink():
+                continue
+            # Compare the child name, not the absolute path: an explicit search
+            # rooted inside .bond must not exclude its own descendants.
+            if child.is_dir() and child.path.name == ".bond":
                 continue
             if child.is_dir():
                 if not walk(child):
@@ -280,7 +287,8 @@ def _collect_files(root: AuthorizedPath, cancel: asyncio.Event) -> list[Path]:
     
     Requires grep or ripgrep (rg) to be installed on the system.
     Supports literal string matching and regular expressions.
-    Searches recursively through directories by default.
+    Searches recursively through directories by default, skipping .bond
+    directories. An explicit path inside .bond can still be searched.
     Output paths are relative to the search root. Results are capped at
     200 lines and 20,000 characters; narrow the search if truncated.
     """,
